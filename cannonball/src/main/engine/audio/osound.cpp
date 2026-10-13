@@ -24,7 +24,9 @@ TODO:
 //#define UNUSED_WARNINGS 1
 
 #ifdef UNUSED_WARNINGS
+#ifndef CD32X  // CD32X: no iostream (no libstdc++ in the SH2 toolchain)
 #include <iostream>
+#endif
 #endif
 
 using namespace z80_adr;

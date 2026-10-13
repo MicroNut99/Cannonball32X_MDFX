@@ -17,7 +17,9 @@
     See license.txt for more details.
 ***************************************************************************/
 
+#ifndef CD32X  // CD32X: no iostream (no libstdc++ in the SH2 toolchain)
 #include <iostream>
+#endif
 #include <cstdlib> // abs
 
 #include "utils.hpp"
@@ -120,6 +122,7 @@ void OOutputs::tick(int16_t input_motor)
 
 void OOutputs::writeDigitalToConsole()
 {
+#ifndef CD32X  // CD32X: no console
     if (config.smartypi.enabled && config.smartypi.ouputs)
     {
         if ((dig_out & D_BRAKE_LAMP) != (dig_out_old & D_BRAKE_LAMP))
@@ -135,6 +138,7 @@ void OOutputs::writeDigitalToConsole()
         dig_out_old = dig_out;
         hw_motor_control_old = hw_motor_control;
     }
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------

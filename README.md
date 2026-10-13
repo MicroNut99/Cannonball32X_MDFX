@@ -8,7 +8,26 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
-**Status: M0 – project set up. Nothing runs yet.**
+**Status: M1 – the game logic runs on the 32X (no picture or sound yet).**
+
+## Build and test (M1)
+Needs the same toolchain as OpenLara CD32X (`/opt/toolchains/sega`, or `GENDEV`), Python 3 with PIL.
+
+1. Unzip your OutRun Revision B ROMs into `outrun/` (or pass the folder: `bash build.sh <folder>`).
+2. `bash build.sh` – converts the ROMs to `OUTRUN.PAK` (CRCs checked), builds the SH2 program,
+   the CD loader and the Sub-CPU program, and checks the disc.
+3. Burn `subcpu/CDROMPlayer.iso` and boot it with the 32X and the RAM cart.
+
+What you should see: the boot splash, then *LOADING OUTRUN.PAK* with a percentage (2.4 MB,
+about 80 CD chunks), then the status screen. The game starts in attract mode (the car drives
+itself: SPEED and ROAD change). START starts a game: STATE goes 7 (music select), 10, 12
+(racing). B accelerates, A brakes, C changes gear.
+**LOGIC MS** is the important number: the SH2 time for one game tick (average and worst over
+a second). Green = under 33.3 ms (fits a 30 fps frame), red = over. TICKS/S should read 30.
+
+Red screen = the pack could not be loaded or is not valid (the code is shown).
+
+PC check without the console (no picture): `bash port/build_host.sh && ./cb_host OUTRUN.PAK`.
 
 ## Plan
 
@@ -42,8 +61,28 @@ from the RAM cart, the Sega CD loads data and plays the music.
   buffer, 16 pixels cut each side). Decided in M2.
 
 ## Layout
-- `cannonball/` – upstream Cannonball source, unchanged (commit `27493eb`, Jan 2022).
-  Changes for the 32X will be marked `CD32X`.
+- `cannonball/` – upstream Cannonball source (commit `27493eb`, Jan 2022). Every change for the
+  32X is inside `#ifdef CD32X`: no iostream/std::string, ROM data read straight from the cart
+  (tiles, sprites and road converted on the PC), no widescreen files.
+- `port/` – the platform layer instead of SDL: settings, pad, the pack (`cb_core.cpp`), video
+  memory (`video_cd32x.cpp`), the PC test harness. `port/include/` replaces the SDL/Boost headers.
+- `port/32x/` – the SH2 program: start-up (`crt0.s`), `main_32x.cpp` (load, tick, status
+  screen), a small heap for the engine's start-up objects (`heap_32x.cpp`).
+- `tools/pack_outrun.py` – ROMs → `OUTRUN.PAK`. Other tools: splash, ROM check.
+- `sh2/`, `subcpu/` – the CD loader and Sub-CPU/68000 program from OpenLara CD32X. File 400 =
+  `OUTRUN.PAK`. The program keeps the file name `OPENLARA.32X` (the loader opens that name).
+
+### RAM cart
+| Cart offset | What |
+|---|---|
+| 0x000000 | the program (128 KB) |
+| 0x100000 | OUTRUN.PAK (2.44 MB): program ROMs, tiles, road, sprites, sound program, samples |
+| 0x3F0000 | saves (later) |
+
+### SH2 memory (M1)
+Code runs from the cart. SDRAM: 3 KB data + 153 KB bss (tile RAM 64 KB, sprite and road RAM,
+engine state, 80 KB heap of which about 75 KB is used) – about 95 KB left for the stacks
+and M2's line buffers.
 
 ## Licence
 Cannonball's licence (`cannonball/docs/license.txt`): free to share, **not for sale or any

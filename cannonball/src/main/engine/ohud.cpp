@@ -78,8 +78,18 @@ void OHud::clear_timetrial_text()
 
 void OHud::draw_fps_counter(int16_t fps)
 {
+#ifdef CD32X  // CD32X: no std::string
+    char str[16] = "FPS ";
+    CStr num = Utils::to_string(fps);
+    const char* n = num.c_str();
+    int i = 4;
+    while (*n && i < 15) str[i++] = *n++;
+    str[i] = 0;
+    blit_text_new(30, 0, str);
+#else
     std::string str = "FPS " + Utils::to_string(fps);
     blit_text_new(30, 0, str.c_str());
+#endif
 }
 
 

@@ -8,7 +8,9 @@
     See license.txt for more details.
 ***************************************************************************/
 
+#ifndef CD32X  // CD32X: no iostream (no libstdc++ in the SH2 toolchain)
 #include <iostream>
+#endif
 
 #include "engine/ocrash.hpp"
 #include "engine/oinputs.hpp"

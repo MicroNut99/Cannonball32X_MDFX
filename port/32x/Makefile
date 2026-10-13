@@ -1,0 +1,58 @@
+# Cannonball CD32X - the SH2 program (engine + port layer) -> Cannonball.32x
+#   make            (toolchain from $GENDEV, else /opt/toolchains/sega)
+ifdef GENDEV
+ROOTDIR = $(GENDEV)
+else
+ROOTDIR = /opt/toolchains/sega
+endif
+
+TARGET = Cannonball
+BUILD  = build
+TOP    = ../..
+SRC    = $(TOP)/cannonball/src/main
+
+SHPREFIX = $(ROOTDIR)/sh-elf/bin/sh-elf-
+SHCC  = $(SHPREFIX)gcc
+SHXX  = $(SHPREFIX)g++
+SHAS  = $(SHPREFIX)as
+SHOBJC = $(SHPREFIX)objcopy
+CC_VER := $(shell $(SHCC) -dumpversion)
+
+LIBPATH = -L$(ROOTDIR)/sh-elf/lib -L$(ROOTDIR)/sh-elf/lib/gcc/sh-elf/$(CC_VER) -L$(ROOTDIR)/sh-elf/sh-elf/lib
+INCPATH = -I. -I$(TOP)/port/include -I$(SRC) -I$(ROOTDIR)/sh-elf/include -I$(ROOTDIR)/sh-elf/sh-elf/include
+
+SHCCFLAGS = -D__32X__ -DCD32X -m2 -mb -O2 -g -c -include stddef.h -std=gnu++11 \
+            -fno-rtti -fno-exceptions -fno-threadsafe-statics -fno-use-cxa-atexit \
+            -fomit-frame-pointer -frandom-seed=0 -w
+SHLDFLAGS = -T $(ROOTDIR)/ldscripts/mars.ld -Wl,-Map=$(BUILD)/output.map -nostdlib
+SHASFLAGS = --big
+LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
+
+FILES_XX = $(wildcard $(SRC)/engine/*.cpp) $(SRC)/trackloader.cpp \
+           $(SRC)/hwvideo/hwtiles.cpp $(SRC)/hwvideo/hwsprites.cpp $(SRC)/hwvideo/hwroad.cpp \
+           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp main_32x.cpp heap_32x.cpp
+
+# crt0 first (ROM header at 0)
+OBJS = $(BUILD)/crt0.o $(addprefix $(BUILD)/, $(notdir $(FILES_XX:%.cpp=%.o)))
+vpath %.cpp $(SRC)/engine $(SRC) $(SRC)/hwvideo $(TOP)/port .
+
+.PHONY: all clean
+all: $(BUILD) $(TARGET).32x
+
+$(BUILD):
+	@mkdir -p $@
+
+$(TARGET).32x: $(TARGET).elf
+	$(SHOBJC) -O binary $< $@
+
+$(TARGET).elf: $(OBJS)
+	$(SHCC) $(SHLDFLAGS) $(OBJS) $(LIBS) -o $@
+
+$(BUILD)/crt0.o: crt0.s
+	$(SHAS) $(SHASFLAGS) -o $@ $<
+
+$(BUILD)/%.o: %.cpp
+	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
+
+clean:
+	rm -rf $(BUILD) $(TARGET).32x $(TARGET).elf

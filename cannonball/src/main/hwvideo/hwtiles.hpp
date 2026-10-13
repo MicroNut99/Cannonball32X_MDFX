@@ -36,8 +36,14 @@ private:
     uint16_t s16_width_noscale;
 
     static const int TILES_LENGTH = 0x10000;
+#ifdef CD32X
+    // CD32X: converted on the PC (tools/pack_outrun.py), read from the RAM cart; 256 KB
+    // would not fit the 32X's 256 KB of SDRAM.  No widescreen patching.
+    uint32_t* tiles;
+#else
     uint32_t tiles[TILES_LENGTH];        // Converted tiles
     uint32_t tiles_backup[TILES_LENGTH]; // Converted tiles (backup without patch)
+#endif
 
     uint16_t page[4];
     uint16_t scroll_x[4];

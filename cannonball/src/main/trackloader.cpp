@@ -12,7 +12,9 @@
     See license.txt for more details.
 ***************************************************************************/
 
+#ifndef CD32X  // CD32X: no iostream (no libstdc++ in the SH2 toolchain)
 #include <iostream>
+#endif
 #include "trackloader.hpp"
 #include "roms.hpp"
 #include "engine/outrun.hpp"
@@ -167,7 +169,9 @@ void TrackLoader::init_layout_tracks(bool jap)
     // --------------------------------------------------------------------------------------------
     if (layout->read32(LayOut::HEADER) != LayOut::EXPECTED_VERSION)
     {
+#ifndef CD32X
         std::cout << "Incompatible LayOut Version Detected. Try upgrading CannonBall to the latest version" << std::endl;
+#endif
         init_original_tracks(jap);
         return;
     }

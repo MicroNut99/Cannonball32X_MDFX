@@ -1,0 +1,21 @@
+/* CD32X: the port's entry points (port/cb_core.cpp) */
+#pragma once
+#include "stdint.hpp"
+
+/* OUTRUN.PAK sections (tools/pack_outrun.py writes them in this order) */
+enum
+{
+    PACK_ROM0,          // main 68000 program ROM (data tables), 256 KB
+    PACK_ROM1,          // sub 68000 program ROM (road data), 256 KB
+    PACK_TILES,         // tiles, converted (hwtiles format), 256 KB
+    PACK_ROADS,         // road graphics, decoded (hwroad format), 257 KB
+    PACK_SPRITES,       // sprites, converted (hwsprites format), 1 MB
+    PACK_Z80,           // sound program (music/effect data), 64 KB
+    PACK_PCM,           // sound samples, 384 KB
+    PACK_COUNT
+};
+
+bool cb_init(const uint8_t* pack);      // pack = OUTRUN.PAK in memory (the RAM cart)
+void cb_tick(uint16_t pad);             // one 30 fps frame of game logic; pad = SEGA_CTRL_* bits
+void cb_sound_command(uint8_t cmd);     // the game asked for a sound (weak default: remember it)
+extern uint8_t cb_last_sound;

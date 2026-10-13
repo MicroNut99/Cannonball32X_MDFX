@@ -92,7 +92,12 @@ hwtiles::~hwtiles(void)
 // Convert S16 tiles to a more useable format
 void hwtiles::init(uint8_t* src_tiles, const bool hires)
 {
+#ifdef CD32X
+    tiles = (uint32_t*)src_tiles;     // CD32X: already converted (OUTRUN.PAK)
+    if (0)
+#else
     if (src_tiles)
+#endif
     {
         for (int i = 0; i < TILES_LENGTH; i++)
         {
@@ -110,7 +115,9 @@ void hwtiles::init(uint8_t* src_tiles, const bool hires)
             }
             tiles[i] = val; // Store converted value
         }
+#ifndef CD32X
         memcpy(tiles_backup, tiles, TILES_LENGTH * sizeof(uint32_t));
+#endif
     }
     
     if (hires)
@@ -130,6 +137,9 @@ void hwtiles::init(uint8_t* src_tiles, const bool hires)
 // Patch Tileset with new data
 void hwtiles::patch_tiles(RomLoader* patch)
 {
+#ifdef CD32X
+    return;                                 // CD32X: no widescreen tile patch
+#else
     memcpy(tiles_backup, tiles, TILES_LENGTH * sizeof(uint32_t));
 
     for (uint32_t i = 0; i < patch->length;)
@@ -144,11 +154,14 @@ void hwtiles::patch_tiles(RomLoader* patch)
         tiles[tile_index++] = patch->read32(&i);
         tiles[tile_index++] = patch->read32(&i);
     }
+#endif
 }
 
 void hwtiles::restore_tiles()
 {
+#ifndef CD32X
     memcpy(tiles, tiles_backup, TILES_LENGTH * sizeof(uint32_t));
+#endif
 }
 
 // Set Tilemap X Clamp

@@ -3,3 +3,26 @@ __pycache__/
 *.o
 roms/*.*
 !roms/roms.txt
+# your ROMs and what is made from them
+*.PAK
+outrun/
+*.zip
+# build products
+cb_host
+build_host/
+port/32x/build/
+port/32x/*.32x
+port/32x/*.elf
+port/32x/SPLASH.BIN
+sh2/*.elf
+sh2/*.32x
+sh2/*.map
+subcpu/cd/
+subcpu/*.iso
+subcpu/*.bin
+subcpu/*.cue
+subcpu/*.map
+subcpu/*.elf
+subcpu/*.BIN
+subcpu/ROMS/*
+!subcpu/ROMS/README.txt

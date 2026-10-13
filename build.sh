@@ -1,0 +1,49 @@
+#!/bin/bash
+# Cannonball CD32X - full HARDWARE build (milestone M1):
+#   OUTRUN.PAK (your ROMs) -> SH2 program -> ROM prep -> SH2 loader -> Sub-CPU/68K -> disc image
+#
+#   bash build.sh                  ROMs from ./outrun (OutRun Revision B, MAME set "outrun")
+#   bash build.sh /path/to/roms
+set -e
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROMDIR="${1:-$HERE/outrun}"
+MARKER="SH2-OPENLARA-CD-OL1-LOADER"         # the loader is OpenLara CD32X's (68000 stays in the listener)
+PROG_MAX=$((0x100000))                      # the program (cart 0) must end before the pack (cart 0x100000)
+PACK_MAX=$((0x3F0000 - 0x100000))           # the pack must end before the saves (cart 0x3F0000)
+
+grep -q '^#define CDL_TARGET_OPENLARA 1' "$HERE/sh2/cdloader_sh2.c" \
+  || { echo "*** sh2/cdloader_sh2.c is not in OpenLara (listener) mode - stopping"; exit 1; }
+
+echo "==> OUTRUN.PAK"
+if [ ! -f "$HERE/OUTRUN.PAK" ] || [ "$ROMDIR" -nt "$HERE/OUTRUN.PAK" ] || [ "$HERE/tools/pack_outrun.py" -nt "$HERE/OUTRUN.PAK" ]; then
+  [ -d "$ROMDIR" ] || { echo "*** no ROM folder $ROMDIR (unzip outrun.zip there, or give the folder) - stopping"; exit 1; }
+  python3 "$HERE/tools/pack_outrun.py" "$ROMDIR" "$HERE/OUTRUN.PAK"
+else
+  echo "    up to date"
+fi
+cp "$HERE/OUTRUN.PAK" "$HERE/subcpu/ROMS/OUTRUN.PAK"
+
+echo "==> splash"
+python3 "$HERE/tools/make_splash.py" "$HERE/splash.jpg" "$HERE/port/32x/SPLASH.BIN"
+python3 "$HERE/tools/make_boot_image.py" "$HERE/port/32x/SPLASH.BIN" "$HERE/subcpu/ROMS/IMAGE.RAW"
+
+echo "==> SH2 program (engine)"
+cd "$HERE/port/32x" && make clean && make
+echo "==> ROM prep"     # the loader opens file 20 = OPENLARA.32X: the name stays
+python3 "$HERE/tools/prep_32x_cd.py" "$HERE/port/32x/Cannonball.32x" "$HERE/subcpu/ROMS/OPENLARA.32X"
+
+echo "==> SH2 loader";  cd "$HERE/sh2"    && make -f Makefile.cdloader clean && make -f Makefile.cdloader
+echo "==> Sub-CPU";     cd "$HERE/subcpu" && make clean && make cd
+
+ISO="$HERE/subcpu/CDROMPlayer.iso"
+[ -f "$ISO" ] || { echo "*** $ISO was not made - stopping"; exit 1; }
+grep -a -q "$MARKER" "$ISO" || { echo "*** the disc does NOT contain the CD32X loader - stopping"; exit 1; }
+for f in OPENLARA.32X OUTRUN.PAK IMAGE.RAW; do
+  [ -f "$HERE/subcpu/cd/$f" ] || { echo "*** $f is not on the disc - stopping"; exit 1; }
+done
+NAME="$(dd if="$HERE/subcpu/cd/OPENLARA.32X" bs=1 skip=$((0x3C0)) count=10 2>/dev/null)"
+[ "$NAME" = "Cannonball" ] || { echo "*** subcpu/cd/OPENLARA.32X is not Cannonball ($NAME) - stopping"; exit 1; }
+SZ=$(stat -c %s "$HERE/subcpu/cd/OPENLARA.32X"); [ "$SZ" -lt $PROG_MAX ] || { echo "*** the program is $SZ bytes - it would overwrite OUTRUN.PAK in the cart - stopping"; exit 1; }
+SZ=$(stat -c %s "$HERE/subcpu/cd/OUTRUN.PAK");   [ "$SZ" -le $PACK_MAX ] || { echo "*** OUTRUN.PAK is $SZ bytes - it would reach the saves in the cart - stopping"; exit 1; }
+echo "==> disc checked: loader + Cannonball + OUTRUN.PAK"
+echo "==> BURN THIS: $ISO  (data only - no music yet)"

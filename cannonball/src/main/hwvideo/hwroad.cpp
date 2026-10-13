@@ -125,8 +125,12 @@ void HWRoad::init(const uint8_t* src_road, const bool hires)
     color_offset3 = 0x780;
     x_offset = 0;
 
+#ifdef CD32X
+    roads = (uint8_t*)src_road;     // CD32X: already decoded (OUTRUN.PAK)
+#else
     if (src_road)
         decode_road(src_road);
+#endif
     
     if (hires)
     {
@@ -165,6 +169,7 @@ void HWRoad::init(const uint8_t* src_road, const bool hires)
 
 void HWRoad::decode_road(const uint8_t* src_road)
 {
+#ifndef CD32X
     for (int y = 0; y < 256 * 2; y++) 
     {
         const int src = ((y & 0xff) * 0x40 + (y >> 8) * 0x8000) % rom_size; // tempGfx
@@ -186,6 +191,7 @@ void HWRoad::decode_road(const uint8_t* src_road)
     {
         roads[256 * 2 * 512 + i] = 3;
     }
+#endif
 }
 
 // Writes go to RAM, but we read from the RAM Buffer.

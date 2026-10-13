@@ -63,7 +63,12 @@ void hwsprites::init(const uint8_t* src_sprites)
 {
     reset();
 
+#ifdef CD32X
+    sprites = (uint32_t*)src_sprites; // CD32X: already converted (OUTRUN.PAK)
+    if (0)
+#else
     if (src_sprites)
+#endif
     {
         // Convert S16 tiles to a more useable format
         const uint8_t *spr = src_sprites;

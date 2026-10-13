@@ -28,7 +28,11 @@ private:
     static const uint16_t rom_size = 0x8000;
 
     // Decoded road graphics
+#ifdef CD32X
+    uint8_t* roads;                 // CD32X: decoded on the PC, in the RAM cart (257 KB)
+#else
     uint8_t roads[0x40200];
+#endif
 
     // Two halves of RAM
     uint16_t ram[ROAD_RAM_SIZE / 2];

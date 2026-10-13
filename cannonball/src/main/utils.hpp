@@ -7,6 +7,25 @@
 
 #pragma once
 
+#ifdef CD32X
+// CD32X: no std::string (no libstdc++ in the SH2 toolchain).  Short results, each call
+// returns its own small buffer (port/cb_core.cpp).
+#include "stdint.hpp"
+
+struct CStr
+{
+    char s[16];
+    const char* c_str() const { return s; }
+};
+
+class Utils
+{
+public:
+    static CStr to_string(int i);
+    static CStr to_string(char c);
+    static CStr to_hex_string(int i);
+};
+#else
 #include <string>
 #include "stdint.hpp"
 
@@ -20,3 +39,4 @@ public:
 
 private:
 };
+#endif

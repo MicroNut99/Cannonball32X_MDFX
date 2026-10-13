@@ -19,7 +19,11 @@ public:
     OMusic(void);
     ~OMusic(void);
 
+#ifdef CD32X
+    bool load_widescreen_map(const char* path);   // CD32X: no std::string
+#else
     bool load_widescreen_map(std::string path);
+#endif
     void enable();
     void disable();
     void tick();

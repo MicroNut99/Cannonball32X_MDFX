@@ -26,7 +26,11 @@ private:
     static const uint32_t SPRITES_LENGTH = 0x100000 >> 2;
     static const uint16_t COLOR_BASE = 0x800;
 
+#ifdef CD32X
+    uint32_t* sprites;                // CD32X: converted on the PC, in the RAM cart (1 MB)
+#else
     uint32_t sprites[SPRITES_LENGTH]; // Converted sprites
+#endif
     
     // Two halves of RAM
     uint16_t ram[SPRITE_RAM_SIZE];

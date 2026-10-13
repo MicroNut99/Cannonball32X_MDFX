@@ -33,6 +33,14 @@ OMusic::~OMusic(void)
 }
 
 // Load Modified Widescreen version of tilemap
+#ifdef CD32X  // CD32X: no widescreen, no files
+bool OMusic::load_widescreen_map(const char* path)
+{
+    if (tilemap == NULL)    tilemap    = new RomLoader();   // empty: loaded = false
+    if (tile_patch == NULL) tile_patch = new RomLoader();
+    return false;
+}
+#else
 bool OMusic::load_widescreen_map(std::string path)
 {
     int status = 0;
@@ -51,6 +59,7 @@ bool OMusic::load_widescreen_map(std::string path)
 
     return status == 0;
 }
+#endif
 
 // Initialize Music Selection Screen
 //
@@ -270,6 +279,7 @@ void OMusic::play_music(int index)
             osoundint.queue_sound(next_track->cmd);
             break;
 
+#ifndef CD32X  // CD32X: only the three built-in tracks (played as CD audio - M4)
         case music_t::IS_YM_EXT:
             cannonball::audio.clear_wav();
             roms.load_ym_data((config.data.res_path + next_track->filename).c_str());
@@ -279,6 +289,7 @@ void OMusic::play_music(int index)
         case music_t::IS_WAV:
             cannonball::audio.load_wav((config.data.res_path + next_track->filename).c_str());
             break;
+#endif
     }
 
     last_music_selected = index;
