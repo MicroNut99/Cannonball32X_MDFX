@@ -46,4 +46,6 @@ NAME="$(dd if="$HERE/subcpu/cd/OPENLARA.32X" bs=1 skip=$((0x3C0)) count=10 2>/de
 SZ=$(stat -c %s "$HERE/subcpu/cd/OPENLARA.32X"); [ "$SZ" -lt $PROG_MAX ] || { echo "*** the program is $SZ bytes - it would overwrite OUTRUN.PAK in the cart - stopping"; exit 1; }
 SZ=$(stat -c %s "$HERE/subcpu/cd/OUTRUN.PAK");   [ "$SZ" -le $PACK_MAX ] || { echo "*** OUTRUN.PAK is $SZ bytes - it would reach the saves in the cart - stopping"; exit 1; }
 echo "==> disc checked: loader + Cannonball + OUTRUN.PAK"
-echo "==> BURN THIS: $ISO  (data only - no music yet)"
+echo "==> BURN THIS: $HERE/subcpu/CDROMPlayer.cue  (data only - no music yet)"
+printf 'FILE "CDROMPlayer.iso" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n' > "$HERE/subcpu/CDROMPlayer.cue"
+echo "==> cue: $HERE/subcpu/CDROMPlayer.cue"

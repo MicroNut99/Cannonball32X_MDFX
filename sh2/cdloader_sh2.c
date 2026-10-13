@@ -7,6 +7,9 @@
    test 1: "SH2 READY FOR ISOLATED TEST: FFFF"). */
 /* OpenLara CD32X OL-1: 1 = the 68000 stays in the listener (no CMD 60) and the SH2s are
    released with COMM0 = COMM4 = 0 instead of M_OK/S_OK.  0 = original D32XR behaviour. */
+/* CB-M1b: 1 = Genesis text (white boot lines + green STATE text) stays on over the splash */
+#define CDL_DIAG_TEXT 1
+
 #ifndef CDL_TARGET_OPENLARA
 #define CDL_TARGET_OPENLARA 1
 #endif
@@ -291,7 +294,7 @@ int main(void) {
     /* Genesis text layer ON (as Kobo's set_text): CMD 52 with COMM2 = 1 makes the Sub-CPU set
        VDP register 1 = 0x8174 (display on).  Without it the status codes were not visible
        (Fusion test: black screen with only the loading bar). */
-    SC_COMM2 = 0;                        /* OL-3: Genesis text stays off */
+    SC_COMM2 = CDL_DIAG_TEXT;            /* OL-3: Genesis text off; CB-M1b: on (CDL_DIAG_TEXT) */
     wait_cmd(52);
     show_status(0x4D01);
 #if CDL_TARGET_OPENLARA

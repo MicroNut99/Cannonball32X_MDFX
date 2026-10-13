@@ -35,6 +35,7 @@
 #define CD_COMM12_16          (*(volatile uint16_t *)0x2000402C)
 #define CD_STATE(code)        (CD_COMM12_16 = (uint16_t)(code))
 #define MARS_CMD_CACHE        0x7A5B        /* slave: clear your cache */
+#define CB_DIAG_TEXT          1             /* CB-M1b: Genesis text (green STATE) stays on */
 
 #define SH2_WDT_RTCNT         (*(volatile unsigned char *)0xFFFFFE81)
 #define SH2_WDT_WTCSR_TCNT    (*(volatile unsigned short *)0xFFFFFE80)
@@ -254,21 +255,32 @@ int main()
     SH2_WDT_WTCSR_TCNT = 0xA53E;
 
     MARS_SYS_COMM4 = 0;
-    MARS_SYS_COMM2 = 0;                                     /* Genesis text off */
+    MARS_SYS_COMM2 = CB_DIAG_TEXT;                          /* Genesis text: on while troubleshooting */
     cdCmd(CD_CMD_TEXT_ONOFF);
+    CD_STATE(0x4B00);                                       /* engine main() reached */
 
     for (long i = __CTOR_LIST__[0]; i >= 1; i--)          /* C++ constructors (engine objects), */
         ((void (*)())__CTOR_LIST__[i])();                   /* crt0.s does not call them          */
 
+    CD_STATE(0x4B01);                                       /* constructors done, load starts */
     screenAll("LOADING OUTRUN.PAK", 0, C_BLUE);
     int32_t len = cdLoadToCart(CD_FILE_OUTRUN);
-    if (len < 0) halt(len == -1 ? "OUTRUN.PAK IS NOT ON THE DISC" : "OUTRUN.PAK DID NOT LOAD", len);
+    if (len < 0)
+    {
+        CD_STATE(len == -1 ? 0x4BE1 : len == -2 ? 0x4BE2 : 0x4BE4);   /* not on disc / bad chunk / no answer */
+        halt(len == -1 ? "OUTRUN.PAK IS NOT ON THE DISC" : "OUTRUN.PAK DID NOT LOAD", len);
+    }
+    CD_STATE(0x4B02);                                       /* pack in the cart */
     CacheClear();                                           /* the cart changed under the cache */
     MARS_SYS_COMM4 = MARS_CMD_CACHE;
     while (MARS_SYS_COMM4) {}
 
     if (!cb_init((const uint8_t*)CD_PACK_CART))
+    {
+        CD_STATE(0x4BE3);                                   /* pack header wrong */
         halt("OUTRUN.PAK IS NOT A VALID PACK", 0);
+    }
+    CD_STATE(0x4B03);                                       /* engine initialised */
 
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);
