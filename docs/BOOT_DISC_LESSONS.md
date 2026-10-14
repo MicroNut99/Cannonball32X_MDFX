@@ -46,6 +46,9 @@ The game is just the file the loader copies (`OPENLARA.32X`). It runs last.
 1. `bash build.sh` ends with "CD loader identical to OpenLara's" and "Sub-CPU program
    identical to OpenLara's".
 2. `subcpu/cd/` holds `APP.BIN`, `CDLOADER.BIN`, `IMAGE.RAW`, `OPENLARA.32X`, `TITLE.PKD`.
-3. Burn `subcpu/CDROMPlayer.cue`.
+3. **Run `subcpu/CDROMPlayer.cue` in Fusion** (Sega CD + 32X). It must get past the SEGA logo
+   to the boot splash. Fusion has no RAM cart, so it stops there; that is expected. A black
+   screen after the SEGA logo in Fusion: don't burn.
+4. Burn `subcpu/CDROMPlayer.cue`.
 
 On the console: SEGA logo → boot splash → *LOADING OUTRUN.PAK* with a percentage → the game.

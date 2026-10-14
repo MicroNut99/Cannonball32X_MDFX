@@ -56,6 +56,7 @@ if [ -f "$OL/CDLOADER.BIN" ]; then
   cmp -s "$OL/APP.BIN" "$HERE/subcpu/cd/APP.BIN" && echo "==> Sub-CPU program identical to OpenLara's" || echo "*** NOTE: APP.BIN differs from ../OpenLaraCD32X"
 fi
 echo "==> disc checked: OpenLara boot disc + Cannonball + OUTRUN.PAK (as TITLE.PKD)"
-echo "==> BURN THIS: $HERE/subcpu/CDROMPlayer.cue  (data only - no music yet)"
+echo "==> FIRST: run $HERE/subcpu/CDROMPlayer.cue in Fusion - it must reach the boot splash"
+echo "==> THEN BURN: $HERE/subcpu/CDROMPlayer.cue  (data only - no music yet)"
 printf 'FILE "CDROMPlayer.iso" BINARY\r\n  TRACK 01 MODE1/2048\r\n    INDEX 01 00:00:00\r\n' > "$HERE/subcpu/CDROMPlayer.cue"
 echo "==> cue: $HERE/subcpu/CDROMPlayer.cue"
