@@ -10,6 +10,7 @@ Does on the PC what Cannonball does at start-up (roms.cpp + the hwvideo init cod
   - road graphics decoded to hwroad's byte map         (HWRoad::decode_road)
   - sprites converted to hwsprites' 32-bit words       (hwsprites::init)
   - the sound program and the PCM samples, as loaded by roms.cpp
+  - (version 2) the road rows as runs of equal pixels, for the 32X's road drawing
 Multi-byte values are stored big-endian (the SH2's order).  Every ROM's CRC is checked.
 
 File: 'OUTR', version 1, section count, then (offset, length) per section, big-endian;
@@ -103,10 +104,25 @@ def main():
         d3, d2, d1, d0 = sprites[i], sprites[i + 1], sprites[i + 2], sprites[i + 3]
         sconv[i:i + 4] = bytes((d0, d1, d2, d3))        # that value, stored big-endian
 
-    sections = [rom0, rom1, tconv, roads, sconv, z80, pcm]
+    # M3b: the road rows as runs of equal pixels (at most 15 per 512-pixel row), so the 32X
+    # fills runs instead of reading every pixel from the cart.  16 words per row:
+    # (start x << 3) | value, sorted, unused entries 0xFFFF.
+    nrows = len(roads) // 512
+    runs = bytearray(nrows * 32)
+    for r in range(nrows):
+        row = roads[r * 512:(r + 1) * 512]
+        ent = []
+        for x in range(512):
+            if x == 0 or row[x] != row[x - 1]:
+                ent.append((x << 3) | row[x])
+        if len(ent) > 16: die("road row %d has %d runs (16 max)" % (r, len(ent)))
+        ent += [0xFFFF] * (16 - len(ent))
+        struct.pack_into('>16H', runs, r * 32, *ent)
+
+    sections = [rom0, rom1, tconv, roads, sconv, z80, pcm, runs]
     head = 12 + 8 * len(sections)
     out = bytearray(head)
-    struct.pack_into('>4sII', out, 0, b'OUTR', 1, len(sections))
+    struct.pack_into('>4sII', out, 0, b'OUTR', 2, len(sections))
     for n, s in enumerate(sections):
         while len(out) % 16: out.append(0)
         struct.pack_into('>II', out, 12 + n * 8, len(out), len(s))

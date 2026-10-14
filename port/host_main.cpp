@@ -32,8 +32,10 @@ static void swap32(uint8_t* pack, int section)
     }
 }
 
-static uint16_t frame[S16_WIDTH * S16_HEIGHT];
-static int colours_max = 0, colours_sum = 0, colours_n = 0, over256 = 0;
+static uint8_t  band[S16_WIDTH * 16];
+static uint16_t frame[S16_WIDTH * S16_HEIGHT];        // 13-bit colours, rebuilt from the slots
+static Cd32xColours col[2];
+static int colours_max = 0, colours_sum = 0, colours_n = 0, overflows = 0;
 
 static uint16_t to555(uint16_t pix)          /* bit 12 = shadow: half brightness */
 {
@@ -41,23 +43,26 @@ static uint16_t to555(uint16_t pix)          /* bit 12 = shadow: half brightness
     return (pix & 0x1000) ? (uint16_t)((c >> 1) & 0x3def) : c;
 }
 
+/* as on the 32X: master draws bands from the top (slots 1 up), slave from the bottom
+   (slots 253 down); here one after the other, alternating */
 static void render_and_check(int n, const char* dir)
 {
     Cd32xRender::begin_frame();
-    for (int y = 0; y < S16_HEIGHT; y += 16)
-        Cd32xRender::render_band(frame + y * S16_WIDTH, y, y + 16);
-
-    static uint8_t seen[0x8000];
-    memset(seen, 0, sizeof(seen));
-    int count = 0;
-    for (int i = 0; i < S16_WIDTH * S16_HEIGHT; i++)
+    Cd32xRender::colours_begin(&col[0], 1, 1, &col[1].next);
+    Cd32xRender::colours_begin(&col[1], 253, -1, &col[0].next);
+    int top = 0, bottom = S16_HEIGHT / 16 - 1;
+    for (int turn = 0; top <= bottom; turn ^= 1)
     {
-        uint16_t c = to555(frame[i]);
-        if (!seen[c]) { seen[c] = 1; count++; }
+        int who = turn, b = who == 0 ? top++ : bottom--;
+        Cd32xRender::render_band(&col[who], band, b * 16, b * 16 + 16);
+        for (int i = 0; i < S16_WIDTH * 16; i++)
+            frame[b * 16 * S16_WIDTH + i] = col[who].used[band[i]];
     }
+    int count = (col[0].next - 1) + (253 - col[1].next);
+    overflows += col[0].overflow + col[1].overflow;
+    col[0].overflow = col[1].overflow = 0;
     if (count > colours_max) colours_max = count;
     colours_sum += count; colours_n++;
-    if (count > 256) over256++;
 
     if (dir)
     {
@@ -87,6 +92,12 @@ int main(int argc, char** argv)
 
     swap32(pack, PACK_TILES);
     swap32(pack, PACK_SPRITES);
+    {   /* road runs: big-endian 16-bit words */
+        const uint8_t* h = pack + 12 + PACK_ROADRUNS * 8;
+        uint32_t off = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+        uint32_t len = (h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7];
+        for (uint32_t i = 0; i < len; i += 2) { uint8_t t = pack[off + i]; pack[off + i] = pack[off + i + 1]; pack[off + i + 1] = t; }
+    }
     if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
     const char* dir = argc > 3 ? argv[3] : 0;      // folder for pictures (every 2 s)
     int frames = argc > 2 ? atoi(argv[2]) : 30 * 120;
@@ -112,7 +123,7 @@ int main(int argc, char** argv)
             last_state = outrun.game_state;
         }
     }
-    printf("colours per frame: max %d, average %d, frames over 256: %d of %d\n",
-           colours_max, colours_n ? colours_sum / colours_n : 0, over256, colours_n);
+    printf("palette slots per frame (both SH2s): max %d, average %d, colours without a slot: %d (%d frames)\n",
+           colours_max, colours_n ? colours_sum / colours_n : 0, overflows, colours_n);
     return 0;
 }

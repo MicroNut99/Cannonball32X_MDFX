@@ -269,6 +269,7 @@ void OSoundInt::add_to_queue(uint8_t snd)
 }
 
 uint8_t cb_last_sound = 0;
+const uint16_t* cb_road_runs = 0;
 void __attribute__((weak)) cb_sound_command(uint8_t cmd) { cb_last_sound = cmd; }
 
 // ------------------------------------------------------------------- start-up and tick
@@ -281,6 +282,12 @@ bool cb_init(const uint8_t* pack)
            && pack_section(pack, PACK_TILES, &roms.tiles)
            && pack_section(pack, PACK_ROADS, &roms.road)
            && pack_section(pack, PACK_SPRITES, &roms.sprites);
+    {
+        static RomLoader runs;                  // M3b: road runs for render_cd32x.cpp
+        if (be32(pack + 8) <= PACK_ROADRUNS || !pack_section(pack, PACK_ROADRUNS, &runs))
+            return false;                       // an old OUTRUN.PAK: build.sh makes a new one
+        cb_road_runs = (const uint16_t*)runs.rom;
+    }
     pack_section(pack, PACK_Z80, &roms.z80);
     pack_section(pack, PACK_PCM, &roms.pcm);
     if (!ok)

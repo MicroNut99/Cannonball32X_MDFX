@@ -12,6 +12,7 @@ enum
     PACK_SPRITES,       // sprites, converted (hwsprites format), 1 MB
     PACK_Z80,           // sound program (music/effect data), 64 KB
     PACK_PCM,           // sound samples, 384 KB
+    PACK_ROADRUNS,      // (version 2) road rows as runs: 16 words per row (render_cd32x.cpp)
     PACK_COUNT
 };
 
@@ -19,3 +20,4 @@ bool cb_init(const uint8_t* pack);      // pack = OUTRUN.PAK in memory (the RAM 
 void cb_tick(uint16_t pad);             // one 30 fps frame of game logic; pad = SEGA_CTRL_* bits
 void cb_sound_command(uint8_t cmd);     // the game asked for a sound (weak default: remember it)
 extern uint8_t cb_last_sound;
+extern const uint16_t* cb_road_runs;    // PACK_ROADRUNS in the pack

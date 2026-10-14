@@ -1,25 +1,29 @@
 /***************************************************************************
-    CD32X: Cannonball's frame drawn in horizontal bands.
+    CD32X: Cannonball's frame drawn in horizontal bands, straight into 32X
+    palette slots.
 
     Upstream (video.cpp prepare_frame) draws the whole 320x224 frame into a
     16-bit buffer of 143 KB - more than half of the 32X's 256 KB of RAM.  Here
     the same layers are drawn, in the same order and with the same pixel
-    rules, into one band of lines at a time; each finished band is converted
-    to 32X pixels (main_32x.cpp) and the buffer is reused.
+    rules, into one band of lines at a time.  Pixels are 8-bit 32X palette
+    slots (Cd32xColours): a System 16 colour gets a slot the first time it is
+    drawn, so a finished band is copied to the frame buffer as it is.
 
-    Per frame (begin_frame): the tile layers' visible tiles are collected once
-    (upstream scans the 128x64 tile map per layer per frame anyway).
+    Per frame (begin_frame): the tile layers' visible tiles are collected once.
     Per band (render_band): road background, background tiles, foreground
     tiles, road foreground, sprites, text - clipped to the band.
 
-    Road, tile and sprite drawing is upstream's code (hwroad.cpp, hwtiles.cpp,
+    Road, tile and sprite drawing follows upstream (hwroad.cpp, hwtiles.cpp,
     hwsprites.cpp, lores paths) with a y range added; sprites jump straight to
-    their first line in the band instead of stepping through every line.
+    their first line in the band.  M3b: the road is drawn as runs of equal
+    pixels (tables built on the PC, tools/pack_outrun.py) instead of reading
+    every pixel from the cart; upstream's pixel results are the same.
 
     Based on Cannonball, Copyright Chris White.  See license.txt for details.
 ***************************************************************************/
 #include <string.h>
 #include "render_cd32x.hpp"
+#include "cb_core.hpp"
 #include "video.hpp"
 #include "globals.hpp"
 #include "frontend/config.hpp"
@@ -29,16 +33,21 @@
 #include "hwvideo/hwroad.hpp"
 
 #define W S16_WIDTH
+#define H S16_HEIGHT
 
-/* M2b: the drawing loops run from SDRAM (crt0 copies .data there), not from the cart.
+/* The drawing loops run from SDRAM (crt0 copies .data there), not from the cart.
    No signed or variable shifts in them: the SH2 shifts only by 1, 2, 8 or 16 in one
-   instruction, GCC turns the others into library calls (one per pixel in the road). */
+   instruction, GCC turns the others into library calls. */
 #ifdef __32X__
 #define FAST __attribute__((section(".data.fast"), noinline))
 #else
 #define FAST
 #endif
-#define H S16_HEIGHT
+
+extern uint16_t cd32x_palette[];         // port/video_cd32x.cpp: the game's palette, BGR555
+
+uint32_t cd32x_stage_time[6];            // profiler (main_32x.cpp)
+uint32_t (*cd32x_clock)() = 0;
 
 struct TileDraw { int16_t x, y; uint16_t code, pal; };
 
@@ -46,38 +55,108 @@ enum { L_BG, L_FG, L_TEXT, L_COUNT, MAX_TILES = 1280 };
 static TileDraw gTiles[L_COUNT][MAX_TILES];
 static int gTileCount[L_COUNT];
 static bool gRoadFg;
-
 static uint8_t road1_wins[2][64];        // road foreground: does road 1 win? (begin_frame)
 
+// ----------------------------------------------------------------------- colours
+FAST static uint16_t to32x(uint32_t pix)
+{
+    uint16_t c = cd32x_palette[pix & 0xfff];
+    if (pix & 0x1000) c = (uint16_t)((c >> 1) & 0x3def);    // shadow: half brightness
+    return c ? c : 0x0400;                                   // 0x0000 is see-through: black = 0x0400
+}
+
+FAST uint32_t Cd32xRender::slot_slow(Cd32xColours* c, uint32_t pix)
+{
+    int32_t s = c->next;
+    int32_t other = *c->other;                               // the other SH2's next free slot
+    bool full = (c->step > 0) ? (s >= other || s > 253) : (s <= other || s < 1);
+    if (full)
+    {
+        c->overflow++;
+        s = (s == c->first) ? c->first : s - c->step;      // the last slot it got
+        return (uint32_t)s;
+    }
+    /* OutRun's palette has many entries with the same colour: they share a slot */
+    uint32_t col = to32x(pix);
+    uint32_t h = ((col * 40503u) >> 16) & 511;             // fixed shifts only
+    while (c->hash[h])
+    {
+        uint32_t t = c->hash[h];
+        if (c->pal[t] == col) { c->map[pix] = (uint8_t)t; return t; }
+        h = (h + 1) & 511;
+    }
+    c->hash[h] = (uint8_t)s;
+    c->map[pix] = (uint8_t)s;
+    c->used[s] = (uint16_t)pix;
+    c->pal[s] = (uint16_t)col;
+    c->next = s + c->step;
+    return (uint32_t)s;
+}
+
+static inline uint32_t SLOT(Cd32xColours* c, uint32_t pix)
+{
+    uint32_t s = c->map[pix];
+    return s ? s : Cd32xRender::slot_slow(c, pix);
+}
+
+void Cd32xRender::colours_begin(Cd32xColours* c, int32_t first, int32_t step, volatile int32_t* other)
+{
+    /* forget last picture's slots: every map entry may point at one (shared colours) */
+    for (int32_t i = 0; i < 0x2000; i += 4) *(uint32_t*)&c->map[i] = 0;
+    for (int32_t i = 0; i < 512; i += 4) *(uint32_t*)&c->hash[i] = 0;
+    c->first = first;
+    c->next = first;
+    c->step = step;
+    c->other = other;
+}
+
+static inline void fill8(uint8_t* d, uint32_t n, uint32_t v)
+{
+    while (n && ((uintptr_t)d & 3)) { *d++ = (uint8_t)v; n--; }
+    uint32_t w = v * 0x01010101u;
+    uint32_t* d4 = (uint32_t*)d;
+    while (n >= 4) { *d4++ = w; n -= 4; }
+    d = (uint8_t*)d4;
+    while (n) { *d++ = (uint8_t)v; n--; }
+}
+
 // ------------------------------------------------------------------------- tiles
-/* hwtiles::render_tile_layer's tile selection, kept as a list */
+/* hwtiles::render_tile_layer's tile selection, kept as a list.  M3b: the screen position
+   is worked out first, so the 2/3 of the map that is off screen costs almost nothing. */
 void Cd32xRender::collect_tile_layer(hwtiles* t, int list, uint8_t page_index, uint8_t priority_draw)
 {
     int n = 0;
-    uint16_t EffPage = t->page[page_index];
-    uint16_t xScroll = t->scroll_x[page_index];
-    uint16_t yScroll = t->scroll_y[page_index];
+    uint32_t EffPage = t->page[page_index];
+    uint32_t xScroll = t->scroll_x[page_index];
+    uint32_t yScroll = t->scroll_y[page_index];
 
     if ((xScroll & 0x8000) != 0)
-        xScroll = (t->text_ram[0xf80 + (0x40 * page_index) + 0] << 8) | t->text_ram[0xf80 + (0x40 * page_index) + 1];
+        xScroll = ((uint32_t)t->text_ram[0xf80 + (0x40 * page_index) + 0] << 8) | t->text_ram[0xf80 + (0x40 * page_index) + 1];
     if ((yScroll & 0x8000) != 0)
-        yScroll = (t->text_ram[0xf16 + (0x40 * page_index) + 0] << 8) | t->text_ram[0xf16 + (0x40 * page_index) + 1];
+        yScroll = ((uint32_t)t->text_ram[0xf16 + (0x40 * page_index) + 0] << 8) | t->text_ram[0xf16 + (0x40 * page_index) + 1];
+
+    int xoff = (int)(((uint32_t)(t->x_clamp - (int)xScroll)) & 0x3ff);
+    int xmin = -t->x_clamp;
 
     for (int my = 0; my < 64; my++)
     {
-        int y = 8 * my - (yScroll & 0x1ff);
+        int y = 8 * my - (int)(yScroll & 0x1ff);
         if (y < -288) y += 512;
         if (y <= -8 || y >= H) continue;                     // row not on screen
 
+        uint32_t pagesL = (my < 32) ? (EffPage & 0x0f) : ((EffPage >> 8) & 0x0f);
+        uint32_t pagesR = (my < 32) ? ((EffPage >> 4) & 0x0f) : ((EffPage >> 12) & 0x0f);
+        uint32_t rowOff = (2 * 64 * (uint32_t)my) & 0xfff;
+
         for (int mx = 0; mx < 128; mx++)
         {
-            uint32_t pages = EffPage, ActPage;
-            if (my < 32) ActPage = (mx < 64) ? (pages & 0x0f) : ((pages >> 4) & 0x0f);
-            else         ActPage = (mx < 64) ? ((pages >> 8) & 0x0f) : ((pages >> 12) & 0x0f);
+            int x = 8 * mx - xoff;
+            if (x < xmin) x += 1024;
+            if (x <= -8 || x >= W) continue;                 // not on screen: skip early
 
-            uint32_t TileIndex = 64 * 32 * 2 * ActPage + ((2 * 64 * (uint32_t)my) & 0xfff) + ((2 * (uint32_t)mx) & 0x7f);
+            uint32_t ActPage = (mx < 64) ? pagesL : pagesR;
+            uint32_t TileIndex = 64 * 32 * 2 * ActPage + rowOff + ((2 * (uint32_t)mx) & 0x7f);
             uint32_t Data = ((uint32_t)t->tile_ram[TileIndex + 0] << 8) | t->tile_ram[TileIndex + 1];
-
             if ((Data >> 15) != priority_draw) continue;
 
             uint32_t Code = Data & 0x1fff;
@@ -85,30 +164,26 @@ void Cd32xRender::collect_tile_layer(hwtiles* t, int list, uint8_t page_index, u
             Code &= (hwtiles::NUM_TILES - 1);
             if (Code == 0) continue;
 
-            int x = 8 * mx;
-            x -= (t->x_clamp - xScroll) & 0x3ff;
-            if (x < -t->x_clamp) x += 1024;
-            if (x <= -8 || x >= W) continue;
-
             if (n < MAX_TILES)
             {
                 TileDraw& d = gTiles[list][n++];
                 d.x = (int16_t)x; d.y = (int16_t)y; d.code = (uint16_t)Code;
-                d.pal = (uint16_t)(((Data >> 6) & 0x7f) << 3);   // (Colour << nColourDepth) | mask 0 (Data unsigned)
+                d.pal = (uint16_t)(((Data >> 6) & 0x7f) << 3);   // (Colour << nColourDepth) | mask 0
             }
         }
     }
     gTileCount[list] = n;
 }
 
-/* hwtiles::render_text_layer's tile selection */
+/* hwtiles::render_text_layer's tile selection: x = 8 * mx - 192 > -8, so only mx 24..63 show */
 void Cd32xRender::collect_text_layer(hwtiles* t, int list, uint8_t priority_draw)
 {
-    int n = 0, TileIndex = 0;
-    for (int my = 0; my < 32; my++)
+    int n = 0;
+    for (int my = 0; my < 28; my++)                          // y = 8 * my < 224
     {
-        for (int mx = 0; mx < 64; mx++, TileIndex += 2)
+        for (int mx = 24; mx < 64; mx++)                     // x = 8 * mx - 192 in (-8, 320)
         {
+            int TileIndex = (my * 64 + mx) * 2;
             uint32_t Code = ((uint32_t)t->text_ram[TileIndex + 0] << 8) | t->text_ram[TileIndex + 1];
             if ((Code >> 15) != priority_draw) continue;
             uint32_t Colour = (Code >> 9) & 0x07;
@@ -117,7 +192,6 @@ void Cd32xRender::collect_text_layer(hwtiles* t, int list, uint8_t priority_draw
             Code &= (hwtiles::NUM_TILES - 1);
             if (Code == 0) continue;
             int x = 8 * mx - 192, y = 8 * my;
-            if (x <= -8 || x >= W || y >= H) continue;
             if (n < MAX_TILES)
             {
                 TileDraw& d = gTiles[list][n++];
@@ -129,7 +203,7 @@ void Cd32xRender::collect_text_layer(hwtiles* t, int list, uint8_t priority_draw
 }
 
 /* render8x8_tile_mask(_clip)_lores, clipped to the band */
-FAST void Cd32xRender::draw_tiles(const uint32_t* tiles, int list, uint16_t* buf, int y0, int y1)
+FAST void Cd32xRender::draw_tiles(Cd32xColours* cl, const uint32_t* tiles, int list, uint8_t* buf, int y0, int y1)
 {
     const TileDraw* d = gTiles[list];
     for (int i = gTileCount[list]; i > 0; i--, d++)
@@ -138,8 +212,8 @@ FAST void Cd32xRender::draw_tiles(const uint32_t* tiles, int list, uint16_t* buf
         if (ty1 <= y0 || ty0 >= y1) continue;
         int r0 = ty0 < y0 ? y0 - ty0 : 0;
         int r1 = ty1 > y1 ? 8 - (ty1 - y1) : 8;
-        const uint32_t* pTileData = tiles + (d->code << 3) + r0;
-        uint16_t* row = buf + (ty0 + r0 - y0) * W + d->x;
+        const uint32_t* pTileData = tiles + ((uint32_t)d->code << 3) + r0;
+        uint8_t* row = buf + (ty0 + r0 - y0) * W + d->x;
         uint32_t nPalette = d->pal;
         bool clipx = d->x < 0 || d->x > W - 8;
 
@@ -147,26 +221,12 @@ FAST void Cd32xRender::draw_tiles(const uint32_t* tiles, int list, uint16_t* buf
         {
             uint32_t p0 = *pTileData++;
             if (p0 == 0) continue;
-            if (!clipx)
+            for (int k = 0; k < 8; k++, p0 <<= 4)            // fixed shifts only
             {
-                uint32_t c;
-                if ((c = (p0 >> 28)))       row[0] = nPalette + c;
-                if ((c = (p0 >> 24) & 0xf)) row[1] = nPalette + c;
-                if ((c = (p0 >> 20) & 0xf)) row[2] = nPalette + c;
-                if ((c = (p0 >> 16) & 0xf)) row[3] = nPalette + c;
-                if ((c = (p0 >> 12) & 0xf)) row[4] = nPalette + c;
-                if ((c = (p0 >> 8) & 0xf))  row[5] = nPalette + c;
-                if ((c = (p0 >> 4) & 0xf))  row[6] = nPalette + c;
-                if ((c = p0 & 0xf))         row[7] = nPalette + c;
-            }
-            else
-            {
-                for (int k = 0; k < 8; k++, p0 <<= 4)        // fixed shifts only
-                {
-                    uint32_t c = p0 >> 28;
-                    int sx = d->x + k;
-                    if (c && sx >= 0 && sx < W) row[k] = nPalette + c;
-                }
+                uint32_t c = p0 >> 28;
+                if (!c) continue;
+                if (clipx && (d->x + k < 0 || d->x + k >= W)) continue;
+                row[k] = (uint8_t)SLOT(cl, nPalette + c);
             }
         }
     }
@@ -174,13 +234,13 @@ FAST void Cd32xRender::draw_tiles(const uint32_t* tiles, int list, uint16_t* buf
 
 // -------------------------------------------------------------------------- road
 /* HWRoad::render_background_lores for lines y0..y1-1 */
-FAST void Cd32xRender::road_background(HWRoad& r, uint16_t* buf, int y0, int y1)
+FAST void Cd32xRender::road_background(Cd32xColours* cl, HWRoad& r, uint8_t* buf, int y0, int y1)
 {
     uint16_t* roadram = r.ramBuff;
     for (int y = y0; y < y1; y++)
     {
-        int data0 = roadram[0x000 + y];
-        int data1 = roadram[0x100 + y];
+        uint32_t data0 = roadram[0x000 + y];
+        uint32_t data1 = roadram[0x100 + y];
         int color = -1;
         switch (r.road_control & 3)
         {
@@ -190,43 +250,73 @@ FAST void Cd32xRender::road_background(HWRoad& r, uint16_t* buf, int y0, int y1)
             case 3: if (data1 & 0x800) color = data1 & 0x7f; break;
         }
         if (color != -1)
-        {
-            uint16_t* p = buf + (y - y0) * W;
-            uint16_t c = (uint16_t)(color | r.color_offset3);
-            for (int x = 0; x < W; x++) p[x] = c;
-        }
+            fill8(buf + (y - y0) * W, W, SLOT(cl, (uint32_t)(color | r.color_offset3)));
     }
 }
 
-/* HWRoad::render_foreground_lores for lines y0..y1-1 */
-FAST void Cd32xRender::road_foreground(HWRoad& r, uint16_t* buf, int y0, int y1)
+/* One road's pixels along a screen line as runs: pixel x is src[(hpos + x) & 0xfff] when
+   that is below 0x200, else 3 (upstream).  runs: 16 words (start << 3 | value) for the
+   road row (tools/pack_outrun.py).  Returns the number of runs, lengths add up to W. */
+FAST static int road_runs(const uint16_t* runs, uint32_t p, uint16_t* len, uint8_t* val)
 {
-    /* upstream: if ((priority_map[n][pix0] >> pix1) & 1) road 1 wins - here the table
-       road1_wins (begin_frame): a variable shift per pixel is a library call on the SH2 */
+    int n = 0;
+    uint32_t x = 0;
+    while (x < W)
+    {
+        uint32_t l, v;
+        if (p < 0x200)
+        {
+            int i = 0;
+            while (i < 15)
+            {
+                uint32_t e = runs[i + 1];
+                if (e == 0xFFFF || (e >> 3) > p) break;
+                i++;
+            }
+            uint32_t e1 = (i < 15) ? (uint32_t)runs[i + 1] : 0xFFFF;
+            uint32_t end = (e1 == 0xFFFF) ? 0x200 : (e1 >> 3);
+            l = end - p;
+            v = (uint32_t)runs[i] & 7;
+        }
+        else
+        {
+            l = 0x1000 - p;
+            v = 3;
+        }
+        if (l > W - x) l = W - x;
+        len[n] = (uint16_t)l; val[n] = (uint8_t)v; n++;
+        x += l;
+        p = (p + l) & 0xfff;
+    }
+    return n;
+}
+
+/* HWRoad::render_foreground_lores for lines y0..y1-1, drawn as runs */
+FAST void Cd32xRender::road_foreground(Cd32xColours* cl, HWRoad& r, uint8_t* buf, int y0, int y1)
+{
     uint16_t* roadram = r.ramBuff;
-    const uint8_t* roads = r.roads;
+    const uint16_t* runs = cb_road_runs;
+    uint16_t len0[24], len1[24];
+    uint8_t val0[24], val1[24];
 
     for (int y = y0; y < y1; y++)
     {
         uint16_t color_table[32] = { 0 };
-        uint16_t both[64];
         const uint32_t data0 = roadram[0x000 + y];
         const uint32_t data1 = roadram[0x100 + y];
         if (((data0 & 0x800) != 0) && ((data1 & 0x800) != 0))
             continue;
 
-        uint16_t* pPixel = buf + (y - y0) * W;
-        int32_t hpos0, hpos1;
-        uint32_t color0, color1, bgcolor;
-        int32_t control = r.road_control & 3;
-        const uint8_t *src0, *src1;
+        uint8_t* pPixel = buf + (y - y0) * W;
+        uint32_t control = r.road_control & 3;
+        uint32_t hpos0, hpos1, color0, color1, bgcolor;
 
-        src0   = ((data0 & 0x800) != 0) ? roads + 256 * 2 * 512 : (roads + (0x000 + ((data0 >> 1) & 0xff)) * 512);
-        hpos0  = roadram[0x200 + (((r.road_control & 4) != 0) ? y : (data0 & 0x1ff))] & 0xfff;
-        color0 = roadram[0x600 + (((r.road_control & 4) != 0) ? y : (data0 & 0x1ff))];
-        src1   = ((data1 & 0x800) != 0) ? roads + 256 * 2 * 512 : (roads + (0x100 + ((data1 >> 1) & 0xff)) * 512);
-        hpos1  = roadram[0x400 + (((r.road_control & 4) != 0) ? (0x100 + y) : (data1 & 0x1ff))] & 0xfff;
-        color1 = roadram[0x600 + (((r.road_control & 4) != 0) ? (0x100 + y) : (data1 & 0x1ff))];
+        uint32_t row0 = ((data0 & 0x800) != 0) ? 256 * 2 : (0x000 + ((data0 >> 1) & 0xff));
+        hpos0  = roadram[0x200 + (((r.road_control & 4) != 0) ? (uint32_t)y : (data0 & 0x1ff))] & 0xfff;
+        color0 = roadram[0x600 + (((r.road_control & 4) != 0) ? (uint32_t)y : (data0 & 0x1ff))];
+        uint32_t row1 = ((data1 & 0x800) != 0) ? 256 * 2 : (0x100 + ((data1 >> 1) & 0xff));
+        hpos1  = roadram[0x400 + (((r.road_control & 4) != 0) ? (0x100 + (uint32_t)y) : (data1 & 0x1ff))] & 0xfff;
+        color1 = roadram[0x600 + (((r.road_control & 4) != 0) ? (0x100 + (uint32_t)y) : (data1 & 0x1ff))];
 
         color_table[0x00] = r.color_offset1 ^ 0x00 ^ ((color0 >> 0) & 1);
         color_table[0x01] = r.color_offset1 ^ 0x02 ^ ((color0 >> 1) & 1);
@@ -242,69 +332,68 @@ FAST void Cd32xRender::road_foreground(HWRoad& r, uint16_t* buf, int y0, int y1)
         color_table[0x13] = ((data1 & 0x200) != 0) ? color_table[0x10] : (r.color_offset2 ^ 0x10 ^ bgcolor);
         color_table[0x17] = r.color_offset1 ^ 0x0e ^ ((color1 >> 7) & 1);
 
-        uint16_t s16_x = 0x5f8 + config.s16_x_off;
-        int x;
+        uint32_t s16_x = 0x5f8 + config.s16_x_off;
+        int n0, n1, i;
+        uint32_t x;
         switch (control)
         {
             case 0:
                 if (data0 & 0x800) continue;
-                hpos0 = (hpos0 - (s16_x + r.x_offset)) & 0xfff;
-                for (x = 0; x < W; x++)
-                {
-                    int pix0 = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    pPixel[x] = color_table[0x00 + pix0];
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                }
+                n0 = road_runs(runs + row0 * 16, (hpos0 - (s16_x + r.x_offset)) & 0xfff, len0, val0);
+                for (i = 0, x = 0; i < n0; x += len0[i], i++)
+                    fill8(pPixel + x, len0[i], SLOT(cl, color_table[0x00 + val0[i]]));
                 break;
-            case 1:
-            case 2:
+
+            case 3:
+                if (data1 & 0x800) continue;
+                n1 = road_runs(runs + row1 * 16, (hpos1 - (s16_x + r.x_offset)) & 0xfff, len1, val1);
+                for (i = 0, x = 0; i < n1; x += len1[i], i++)
+                    fill8(pPixel + x, len1[i], SLOT(cl, color_table[0x10 + val1[i]]));
+                break;
+
+            default:                                          // 1, 2: both roads, priority test
             {
                 const uint8_t* wins = road1_wins[control - 1];
-                for (int i = 0; i < 64; i++)             // this line's 8x8 colour choices
-                    both[i] = wins[i] ? color_table[0x10 + (i & 7)] : color_table[i >> 3];
-                hpos0 = (hpos0 - (s16_x + r.x_offset)) & 0xfff;
-                hpos1 = (hpos1 - (s16_x + r.x_offset)) & 0xfff;
-                for (x = 0; x < W; x++)
+                n0 = road_runs(runs + row0 * 16, (hpos0 - (s16_x + r.x_offset)) & 0xfff, len0, val0);
+                n1 = road_runs(runs + row1 * 16, (hpos1 - (s16_x + r.x_offset)) & 0xfff, len1, val1);
+                int a = 0, b = 0;
+                uint32_t ra = len0[0], rb = len1[0];
+                x = 0;
+                while (x < W)
                 {
-                    uint32_t pix0 = (hpos0 < 0x200) ? src0[hpos0] : 3;
-                    uint32_t pix1 = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    pPixel[x] = both[(pix0 << 3) | pix1];
-                    hpos0 = (hpos0 + 1) & 0xfff;
-                    hpos1 = (hpos1 + 1) & 0xfff;
+                    uint32_t l = ra < rb ? ra : rb;
+                    uint32_t v0 = val0[a], v1 = val1[b];
+                    uint32_t col = wins[(v0 << 3) | v1] ? color_table[0x10 + v1] : color_table[v0];
+                    fill8(pPixel + x, l, SLOT(cl, col));
+                    x += l; ra -= l; rb -= l;
+                    if (!ra && ++a < n0) ra = len0[a];
+                    if (!rb && ++b < n1) rb = len1[b];
                 }
                 break;
             }
-            case 3:
-                if (data1 & 0x800) continue;
-                hpos1 = (hpos1 - (s16_x + r.x_offset)) & 0xfff;
-                for (x = 0; x < W; x++)
-                {
-                    int pix1 = (hpos1 < 0x200) ? src1[hpos1] : 3;
-                    pPixel[x] = color_table[0x10 + pix1];
-                    hpos1 = (hpos1 + 1) & 0xfff;
-                }
-                break;
         }
     }
 }
 
 // ----------------------------------------------------------------------- sprites
-#define draw_pixel()                                                    \
-{                                                                       \
-    if (x >= 0 && x < W && pix != 0 && pix != 15)                       \
-    {                                                                   \
-        if (shadow && pix == 0xa)                                       \
-        {                                                               \
-            pPixel[x] &= 0xfff;                                         \
-            pPixel[x] += S16_PALETTE_ENTRIES;                           \
-        }                                                               \
-        else                                                            \
-            pPixel[x] = (pix | color);                                  \
-    }                                                                   \
+/* upstream's draw_pixel, with palette slots (sl: this sprite's slots, made when needed) */
+#define draw_pixel()                                                            \
+{                                                                               \
+    if (x >= 0 && x < W && pix != 0 && pix != 15)                               \
+    {                                                                           \
+        if (shadow && pix == 0xa)                                               \
+            pPixel[x] = (uint8_t)SLOT(cl, (cl->used[pPixel[x]] & 0xfff) | 0x1000); \
+        else                                                                    \
+        {                                                                       \
+            uint32_t s_ = sl[pix];                                              \
+            if (!s_) s_ = sl[pix] = (uint8_t)SLOT(cl, (uint32_t)(pix | color)); \
+            pPixel[x] = (uint8_t)s_;                                            \
+        }                                                                       \
+    }                                                                           \
 }
 
 /* hwsprites::render(priority) for lines y0..y1-1 */
-FAST void Cd32xRender::draw_sprites(hwsprites* s, uint16_t* buf, int y0, int y1, uint8_t priority)
+FAST void Cd32xRender::draw_sprites(Cd32xColours* cl, hwsprites* s, uint8_t* buf, int y0, int y1, uint8_t priority)
 {
     const uint32_t numbanks = hwsprites::SPRITES_LENGTH / 0x10000;
     uint16_t* ramBuff = s->ramBuff;
@@ -323,43 +412,46 @@ FAST void Cd32xRender::draw_sprites(hwsprites* s, uint16_t* buf, int y0, int y1,
         int32_t height = (int32_t)(w5 >> 8) + 1;
         if (hide != 0 || height == 0) continue;
 
-        int32_t bank   = (int32_t)((w0 >> 9) & 7);
         int32_t top    = (int32_t)(w0 & 0x1ff) - 0x100;
+        int32_t ydelta = ((w4 & 0x8000) != 0) ? 1 : -1;
+
+        /* lines k = 0..height-1 are at y = top + k * ydelta; only those in the band */
+        int32_t k0, k1;
+        if (ydelta > 0) { k0 = y0 - top;     k1 = y1 - top; }
+        else            { k0 = top - y1 + 1; k1 = top - y0 + 1; }
+        if (k0 < 0) k0 = 0;
+        if (k1 > height) k1 = height;
+        if (k0 >= k1) continue;                              // not in this band
+
+        int32_t bank   = (int32_t)((w0 >> 9) & 7);
         uint32_t addr  = ramBuff[data+1];
         int32_t pitch  = (int32_t)(((w2 >> 1) | ((w4 & 0x1000) << 3)) >> 8);   // as upstream: 0..255
         int32_t xpos   = ramBuff[data+6];
         uint32_t shadow = (w3 >> 14) & 1;
         int32_t vzoom  = (int32_t)(w3 & 0x7ff);
-        int32_t ydelta = ((w4 & 0x8000) != 0) ? 1 : -1;
         int32_t flip   = (int32_t)(((~w4) >> 14) & 1);
         int32_t xdelta = ((w4 & 0x2000) != 0) ? 1 : -1;
         int32_t hzoom  = (int32_t)(w4 & 0x7ff);
         int32_t color  = hwsprites::COLOR_BASE + (int32_t)((w5 & 0x7f) << 4);
         int32_t x, pix;
+        uint8_t sl[16] = { 0 };
 
         if (xpos < 0x80 && xdelta < 0) xpos += 0x200;
         xpos -= 0xbe;
         /* upstream keeps the line's read position in ramBuff[data+7]; here it is a local
-           (uint16_t, wraps the same way): both SH2s draw sprites at the same time (M3) */
+           (uint16_t, wraps the same way): both SH2s draw sprites at the same time */
         if (numbanks) bank %= numbanks;
         const uint32_t* spritedata = s->sprites + 0x10000 * bank;
         if (vzoom < 0x40) vzoom = 0x40;
         if (hzoom < 0x40) hzoom = 0x40;
         xpos += config.s16_x_off;
 
-        /* lines k = 0..height-1 are at y = top + k * ydelta; only those in the band.
-           After k lines upstream has added pitch * ((k * vzoom) >> 9) to addr. */
-        int32_t k0, k1;
-        if (ydelta > 0) { k0 = y0 - top;     k1 = y1 - top; }
-        else            { k0 = top - y1 + 1; k1 = top - y0 + 1; }
-        if (k0 < 0) k0 = 0;
-        if (k1 > height) k1 = height;
-
         for (int32_t k = k0; k < k1; k++)
         {
             int32_t y = top + k * ydelta;
+            /* after k lines upstream has added pitch * ((k * vzoom) >> 9) to addr */
             uint32_t laddr = addr + pitch * (int32_t)(((uint32_t)k * (uint32_t)vzoom) >> 9);
-            uint16_t* pPixel = buf + (y - y0) * W;
+            uint8_t* pPixel = buf + (y - y0) * W;
             int32_t xacc = 0;
 
             if (flip == 0)
@@ -425,30 +517,29 @@ void Cd32xRender::begin_frame()
     gRoadFg = !config.engine.fix_bugs || oroad.horizon_base != ORoad::HORIZON_OFF;
 }
 
-uint32_t cd32x_stage_time[6];                   // profiler hook (main_32x.cpp), 0 = off
-uint32_t (*cd32x_clock)() = 0;
-#define STAGE(n) if (cd32x_clock) { uint32_t t_ = cd32x_clock(); cd32x_stage_time[n] += t_ - t_last; t_last = t_; }
+#define STAGE(n) if (clock) { uint32_t t_ = clock(); cd32x_stage_time[n] += t_ - t_last; t_last = t_; }
 
-FAST void Cd32xRender::render_band(uint16_t* buf, int y0, int y1, bool profile)
+FAST void Cd32xRender::render_band(Cd32xColours* cl, uint8_t* buf, int y0, int y1, bool profile)
 {
-    uint32_t (*cd32x_clock)() = profile ? ::cd32x_clock : 0;
-    uint32_t t_last = cd32x_clock ? cd32x_clock() : 0;
-    uint32_t* z = (uint32_t*)buf;                   // upstream keeps the last frame here
-    for (int i = (y1 - y0) * W / 2; i > 0; i--) *z++ = 0;
+    uint32_t (*clock)() = profile ? cd32x_clock : 0;
+    uint32_t t_last = clock ? clock() : 0;
+
+    /* upstream keeps the last frame where nothing draws; here: colour 0 */
+    fill8(buf, (uint32_t)((y1 - y0) * W), SLOT(cl, 0));
     if (!video.enabled)
         return;
 
     hwtiles* t = video.tile_layer;
-    road_background(hwroad, buf, y0, y1);
+    road_background(cl, hwroad, buf, y0, y1);
     STAGE(0)
-    draw_tiles(t->tiles, L_BG, buf, y0, y1);
-    draw_tiles(t->tiles, L_FG, buf, y0, y1);
+    draw_tiles(cl, t->tiles, L_BG, buf, y0, y1);
+    draw_tiles(cl, t->tiles, L_FG, buf, y0, y1);
     STAGE(1)
     if (gRoadFg)
-        road_foreground(hwroad, buf, y0, y1);
+        road_foreground(cl, hwroad, buf, y0, y1);
     STAGE(2)
-    draw_sprites(video.sprite_layer, buf, y0, y1, 8);
+    draw_sprites(cl, video.sprite_layer, buf, y0, y1, 8);
     STAGE(3)
-    draw_tiles(t->tiles, L_TEXT, buf, y0, y1);
+    draw_tiles(cl, t->tiles, L_TEXT, buf, y0, y1);
     STAGE(4)
 }

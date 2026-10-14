@@ -29,8 +29,8 @@ Status lines at the bottom (Z on a 6-button pad hides them):
   **COL** colours in the picture;
 - the master SH2's share of the drawing in ms per picture: **PR** prepare (tile lists),
   **BG** road sky lines, **TL** tile layers, **RD** road, **SP** sprites, **TX** text,
-  **CV** conversion to 32X pixels, **W** waiting for the slave; **2CPU/1CPU** (Y switches
-  the slave SH2's drawing off and on; **S!** = the slave did not answer, master draws alone).
+  **CP** copy to the frame buffer, **W** waiting for the slave, **B** bands the master drew
+  (of 14); **2/1** = both SH2s / master only (Y switches; **S!** = the slave did not answer).
 
 Red screen = the pack could not be loaded or is not valid (the code is shown).
 
@@ -47,8 +47,12 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
 - The game logic keeps 30 ticks a second; while drawing is slower, up to 2 ticks run per picture.
 - M2b: the drawing loops run from SDRAM, not the cart, and contain no library calls (the SH2
   shifts only by 1, 2, 8 or 16; GCC made a call per road pixel for the priority test).
-- M3: the master draws the even bands, the slave the odd ones, at the same time. Each has
-  its own palette slots (1–126, 127–253), so neither waits for the other.
+- M3b: bands are drawn straight into 8-bit palette slots (no conversion pass). Palette entries
+  with the same colour share a slot (at most 203 slots in two minutes of play). The master
+  takes bands from the top (slots from 1 up), the slave from the bottom (slots from 253
+  down) until they meet, so neither waits. The road is drawn as runs of equal pixels: run
+  tables built on the PC (OUTRUN.PAK version 2), at most 15 runs per 512-pixel road row.
+  Tile lists check the screen position first. All 60 PC test pictures are identical to M2's.
 
 ## Plan
 
