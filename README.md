@@ -10,6 +10,10 @@ from the RAM cart, the Sega CD loads data and plays the music.
 
 **Status: M1 – the game logic runs on the 32X (no picture or sound yet).**
 
+M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode drives itself at
+30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
+33.3 ms).
+
 ## Build and test (M1)
 Needs the same toolchain as OpenLara CD32X (`/opt/toolchains/sega`, or `GENDEV`), Python 3 with PIL.
 

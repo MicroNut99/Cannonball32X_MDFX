@@ -37,7 +37,7 @@
 #define CD_COMM12_16          (*(volatile uint16_t *)0x2000402C)
 #define CD_STATE(code)        (CD_COMM12_16 = (uint16_t)(code))
 #define MARS_CMD_CACHE        0x7A5B        /* slave: clear your cache */
-#define CB_DIAG_TEXT          1             /* CB-M1b: Genesis text (green STATE) stays on */
+#define CB_DIAG_TEXT          0             /* Genesis text off: it covers the 32X screen */
 
 #define SH2_WDT_RTCNT         (*(volatile unsigned char *)0xFFFFFE81)
 #define SH2_WDT_WTCSR_TCNT    (*(volatile unsigned short *)0xFFFFFE80)
