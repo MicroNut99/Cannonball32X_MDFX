@@ -2,8 +2,10 @@
     Cannonball CD32X - milestone M1: the OutRun engine on the master SH2.
 
     1. OUTRUN.PAK (tools/pack_outrun.py) is copied from the CD into the RAM cart
-       (Sub-CPU CMD 38 file 400, then CMD 46 per 32 KB chunk -> cart slot 8 =
-       cart offset 0x100000 = SH2 address 0x02100000).
+       (Sub-CPU CMD 38 file 200, then CMD 46 per 32 KB chunk -> cart slot 4 =
+       cart offset 0x080000 = SH2 address 0x02080000).  The disc and its Sub-CPU
+       program are OpenLara CD32X's, unchanged: file 200 is TITLE.PKD there, so
+       the pack goes on the disc under that name.
     2. cb_init() points the engine at the pack (no copies: the ROM data is read
        straight from the cart).
     3. cb_tick() runs the game logic 30 times a second with the pad from CMD 48.
@@ -29,8 +31,8 @@
 #define CD_CMD_CHUNK_TO_CART  46
 #define CD_CMD_GET_PAD        48
 #define CD_CMD_TEXT_ONOFF     52
-#define CD_FILE_OUTRUN        400           /* subcpu/main.c: OUTRUN.PAK -> slot 8 */
-#define CD_PACK_CART          0x02100000    /* cart offset 0x100000 as the SH2 sees it */
+#define CD_FILE_OUTRUN        200           /* OpenLara Sub-CPU, unchanged: 200 = TITLE.PKD -> slot 4 */
+#define CD_PACK_CART          0x02080000    /* cart offset 0x080000 as the SH2 sees it */
 #define CD_COMM8_32           (*(volatile uint32_t *)0x20004028)
 #define CD_COMM12_16          (*(volatile uint16_t *)0x2000402C)
 #define CD_STATE(code)        (CD_COMM12_16 = (uint16_t)(code))

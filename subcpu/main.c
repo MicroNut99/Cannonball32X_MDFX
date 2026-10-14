@@ -90,7 +90,7 @@ extern int do_md_cmd3(int cmd, int arg1, int arg2, int arg3);
    0 = print_diag() prints nothing at all: every print_diag() call stays in the code, so
    setting 1 again brings all the text back.  (Chilly's white 32X start-up messages come
    from hw_md.s and are not affected.) */
-#define KOBO_DIAG_TEXT        1   /* CB-M1b: green text ON for troubleshooting */          /* D32X M1: on - the boot steps must be visible */
+#define KOBO_DIAG_TEXT        0          /* D32X M1: on - the boot steps must be visible */
 
 /* K30 - BOOT TEXT.  0 = the Genesis display is switched OFF at the very start of main(), so
    neither the green text nor Chilly's white 32X start-up messages appear (dev request): the
@@ -100,7 +100,7 @@ extern int do_md_cmd3(int cmd, int arg1, int arg2, int arg3);
                                                    the 68K; it only writes its heartbeat twice a second. */
 static int sub_quiet = 0;
 static int ol_game_running = 0;   /* OL-2b: STATE 4B10 seen - no more per-pass text */
-#define KOBO_BOOT_TEXT        1   /* CB-M1b: white boot lines ON for troubleshooting */          /* K31: on - Chilly's white 32X start-up messages show
+#define KOBO_BOOT_TEXT        0          /* K31: on - Chilly's white 32X start-up messages show
                                                    (green text stays off: KOBO_DIAG_TEXT 0) */
 
 #define LEGACY_68K_CART 0
@@ -174,10 +174,6 @@ static const char *const ol_level_files[] = {
 };
 #define OL_LEVEL_COUNT  ((int)(sizeof(ol_level_files) / sizeof(ol_level_files[0])))
 /* FMV-1: the movies, file 300 + movie (the game's order) -> the level slot (2 MB) */
-/* Cannonball CD32X M1: file 400 = OUTRUN.PAK (tools/pack_outrun.py) -> slot 8 = cart 0x100000,
-   where the SH2 reads it (0x02100000).  The program (OPENLARA.32X, file 20) is at cart 0. */
-#define CB_PACK_FILE    400
-#define CB_PACK_SLOT    8
 #define OL_FMV_BASE     300
 static const char *const ol_fmv_files[] = {
     "CORE.ROQ",    "MANSION.ROQ", "CAFE.ROQ",    "SNOW.ROQ",    "LIFT.ROQ",    "VISION.ROQ",
@@ -658,7 +654,6 @@ int main(void)
                CMD 46 then stores it at cart offset 16 * CART_SLOT = 2 MB. */
             if (img_idx == 16) { strcpy(img_name, KOBO_PACK_NAME); cur_img = KOBO_PACK_SLOT; }
             else if (img_idx == 20) { strcpy(img_name, "OPENLARA.32X"); cur_img = 0; }  /* D32X M1: ROM at cart 0 */
-            else if (img_idx == CB_PACK_FILE) { strcpy(img_name, "OUTRUN.PAK"); cur_img = CB_PACK_SLOT; }   /* Cannonball M1 */
             else if (img_idx >= OL_LEVEL_BASE && img_idx < OL_LEVEL_BASE + OL_LEVEL_COUNT) {
                 strcpy(img_name, ol_level_files[img_idx - OL_LEVEL_BASE]);   /* OL-2 */
                 cur_img = OL_LEVEL_SLOT;

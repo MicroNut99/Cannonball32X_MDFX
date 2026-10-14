@@ -69,14 +69,16 @@ PC check without the console (no picture): `bash port/build_host.sh && ./cb_host
 - `port/32x/` – the SH2 program: start-up (`crt0.s` and `src-md/`, OpenLara's, unchanged), `main_32x.cpp` (load, tick, status
   screen), a small heap for the engine's start-up objects (`heap_32x.cpp`).
 - `tools/pack_outrun.py` – ROMs → `OUTRUN.PAK`. Other tools: splash, ROM check.
-- `sh2/`, `subcpu/` – the CD loader and Sub-CPU/68000 program from OpenLara CD32X. File 400 =
-  `OUTRUN.PAK`. The program keeps the file name `OPENLARA.32X` (the loader opens that name).
+- `sh2/`, `subcpu/` – OpenLara CD32X's boot disc, byte for byte (boot block, Sub-CPU/68000
+  program, CD loader). Only the files on it change: the program is `OPENLARA.32X`, and
+  `OUTRUN.PAK` goes on the disc as `TITLE.PKD` (file 200 -> cart 0x080000), names the
+  unchanged Sub-CPU program already knows.
 
 ### RAM cart
 | Cart offset | What |
 |---|---|
 | 0x000000 | the program (128 KB) |
-| 0x100000 | OUTRUN.PAK (2.44 MB): program ROMs, tiles, road, sprites, sound program, samples |
+| 0x080000 | OUTRUN.PAK (2.44 MB): program ROMs, tiles, road, sprites, sound program, samples |
 | 0x3F0000 | saves (later) |
 
 ### SH2 memory (M1)
