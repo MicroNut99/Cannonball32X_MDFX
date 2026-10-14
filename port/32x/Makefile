@@ -37,13 +37,20 @@ OBJS = $(BUILD)/crt0.o $(addprefix $(BUILD)/, $(notdir $(FILES_XX:%.cpp=%.o)))
 vpath %.cpp $(SRC)/engine $(SRC) $(SRC)/hwvideo $(TOP)/port .
 
 .PHONY: all clean
-all: $(BUILD) $(TARGET).32x
+# CB-M1c: the start-up is OpenLara's, unchanged: crt0.s (byte for byte, it includes
+# src-md/m68k.bin) and src-md/ (built here exactly as in OpenLara's Makefile).
+all: $(BUILD) m68k.bin $(TARGET).32x
+
+m68k.bin:
+	make -C src-md
 
 $(BUILD):
 	@mkdir -p $@
 
 $(TARGET).32x: $(TARGET).elf
-	$(SHOBJC) -O binary $< $@
+	$(SHOBJC) -O binary $< temp.bin
+	dd if=temp.bin of=$@ bs=1024K conv=sync
+	rm -f temp.bin
 
 $(TARGET).elf: $(OBJS)
 	$(SHCC) $(SHLDFLAGS) $(OBJS) $(LIBS) -o $@
@@ -55,4 +62,5 @@ $(BUILD)/%.o: %.cpp
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
 
 clean:
+	make clean -C src-md
 	rm -rf $(BUILD) $(TARGET).32x $(TARGET).elf

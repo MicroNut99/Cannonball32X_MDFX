@@ -26,3 +26,8 @@ subcpu/*.elf
 subcpu/*.BIN
 subcpu/ROMS/*
 !subcpu/ROMS/README.txt
+port/32x/src-md/*.o
+port/32x/src-md/*.bin
+port/32x/src-md/*.elf
+port/32x/src-md/output.map
+port/32x/temp.bin

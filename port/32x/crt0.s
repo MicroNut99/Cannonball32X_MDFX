@@ -28,9 +28,9 @@
 ! Standard MegaDrive ROM header at 0x100
 
         .ascii  "SEGA 32X        "      /* First 4 bytes must be "SEGA" */
-        .ascii  "(C)SEGA/CBALL 26"      /* Copyright and date */
-        .ascii  "CANNONBALL OUTRUN CD32X                         "      /* JP Name */
-        .ascii  "CANNONBALL OUTRUN CD32X                         "      /* EN Name */
+        .ascii  "XProger (c)2022 "      /* Copyright and date */
+        .ascii  "OpenLara Alpha                                  "      /* JP Name */
+        .ascii  "OpenLara Alpha                                  "      /* EN Name */
         .ascii  "GM 14021968-01"        /* Serial No. */
         .word   0x0000
         .ascii  "J6              "
@@ -101,7 +101,7 @@
 
 ! Standard Mars Header at 0x3C0
 
-        .ascii  "Cannonball      "      /* module name */
+        .ascii  "OpenLara        "      /* module name */
         .long   0x00000000              /* version */
         .long   __text_end-0x02000000   /* Source (in ROM) */
         .long   0x00000000              /* Destination (in SDRAM) */
@@ -189,10 +189,17 @@
 ! entered.
 !-----------------------------------------------------------------------
 
-! CD32X: the 68000 never runs the cartridge's Genesis code (it stays in the CD listener,
-! subcpu/hw_md.s), so there is no m68k.bin here.  The vector tables, start-up code and
-! interrupt handlers below go in .data: the loader copies them to SDRAM (entries 0x06xxxxxx).
+        .incbin "src-md/m68k.bin"       /* all 68000 code & data, compiled to 0x880800/0xFF0000 */
+
+
+        .global _gLightmap_base
+        .global _gLightmap
+
         .data
+_gLightmap_base:
+        .space  128
+_gLightmap:
+        .space  256 * 32
 
 !-----------------------------------------------------------------------
 ! Primary Vector Base Table

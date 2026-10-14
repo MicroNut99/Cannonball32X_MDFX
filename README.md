@@ -66,7 +66,7 @@ PC check without the console (no picture): `bash port/build_host.sh && ./cb_host
   (tiles, sprites and road converted on the PC), no widescreen files.
 - `port/` – the platform layer instead of SDL: settings, pad, the pack (`cb_core.cpp`), video
   memory (`video_cd32x.cpp`), the PC test harness. `port/include/` replaces the SDL/Boost headers.
-- `port/32x/` – the SH2 program: start-up (`crt0.s`), `main_32x.cpp` (load, tick, status
+- `port/32x/` – the SH2 program: start-up (`crt0.s` and `src-md/`, OpenLara's, unchanged), `main_32x.cpp` (load, tick, status
   screen), a small heap for the engine's start-up objects (`heap_32x.cpp`).
 - `tools/pack_outrun.py` – ROMs → `OUTRUN.PAK`. Other tools: splash, ROM check.
 - `sh2/`, `subcpu/` – the CD loader and Sub-CPU/68000 program from OpenLara CD32X. File 400 =

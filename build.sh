@@ -41,8 +41,10 @@ grep -a -q "$MARKER" "$ISO" || { echo "*** the disc does NOT contain the CD32X l
 for f in OPENLARA.32X OUTRUN.PAK IMAGE.RAW; do
   [ -f "$HERE/subcpu/cd/$f" ] || { echo "*** $f is not on the disc - stopping"; exit 1; }
 done
-NAME="$(dd if="$HERE/subcpu/cd/OPENLARA.32X" bs=1 skip=$((0x3C0)) count=10 2>/dev/null)"
-[ "$NAME" = "Cannonball" ] || { echo "*** subcpu/cd/OPENLARA.32X is not Cannonball ($NAME) - stopping"; exit 1; }
+# CB-M1c: the start-up (crt0.s, header) is OpenLara's unchanged, so the header says OpenLara
+NAME="$(dd if="$HERE/subcpu/cd/OPENLARA.32X" bs=1 skip=$((0x3C0)) count=8 2>/dev/null)"
+[ "$NAME" = "OpenLara" ] || { echo "*** subcpu/cd/OPENLARA.32X has an unexpected header ($NAME) - stopping"; exit 1; }
+grep -a -q "CANNONBALL CD32X" "$HERE/subcpu/cd/OPENLARA.32X" || { echo "*** subcpu/cd/OPENLARA.32X is not the Cannonball program - stopping"; exit 1; }
 SZ=$(stat -c %s "$HERE/subcpu/cd/OPENLARA.32X"); [ "$SZ" -lt $PROG_MAX ] || { echo "*** the program is $SZ bytes - it would overwrite OUTRUN.PAK in the cart - stopping"; exit 1; }
 SZ=$(stat -c %s "$HERE/subcpu/cd/OUTRUN.PAK");   [ "$SZ" -le $PACK_MAX ] || { echo "*** OUTRUN.PAK is $SZ bytes - it would reach the saves in the cart - stopping"; exit 1; }
 echo "==> disc checked: loader + Cannonball + OUTRUN.PAK"
