@@ -8,7 +8,7 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
-**Status: M2 – the game on screen (first version: master SH2 only, no sound yet).**
+**Status: M3 – the game on screen, drawn by both SH2s (no sound yet).**
 
 M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode drives itself at
 30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
@@ -24,8 +24,13 @@ Needs the same toolchain as OpenLara CD32X (`/opt/toolchains/sega`, or `GENDEV`)
 
 Boot splash, *LOADING OUTRUN.PAK* with a percentage, then the game: attract mode first, START
 starts a race. B accelerates, A brakes, C changes gear, MODE changes the view.
-Status line at the bottom (Z on a 6-button pad hides it): **FPS** pictures per second,
-**LOGIC** ms per game tick, **DRAW** ms per picture, **COL** colours in the picture.
+Status lines at the bottom (Z on a 6-button pad hides them):
+- **FPS** pictures per second, **LOGIC** ms per game tick, **DRAW** ms per picture,
+  **COL** colours in the picture;
+- the master SH2's share of the drawing in ms per picture: **PR** prepare (tile lists),
+  **BG** road sky lines, **TL** tile layers, **RD** road, **SP** sprites, **TX** text,
+  **CV** conversion to 32X pixels, **W** waiting for the slave; **2CPU/1CPU** (Y switches
+  the slave SH2's drawing off and on; **S!** = the slave did not answer, master draws alone).
 
 Red screen = the pack could not be loaded or is not valid (the code is shown).
 
@@ -40,6 +45,10 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
   OutRun frames use 84 colours on average and at most 156 (two minutes of attract and race,
   measured on the PC). The palette is written in the same vertical blank as the buffer swap.
 - The game logic keeps 30 ticks a second; while drawing is slower, up to 2 ticks run per picture.
+- M2b: the drawing loops run from SDRAM, not the cart, and contain no library calls (the SH2
+  shifts only by 1, 2, 8 or 16; GCC made a call per road pixel for the priority test).
+- M3: the master draws the even bands, the slave the odd ones, at the same time. Each has
+  its own palette slots (1–126, 127–253), so neither waits for the other.
 
 ## Plan
 
@@ -57,7 +66,7 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
 | M0 | Repo, upstream source, plan | – |
 | M1 | Engine compiles for the SH2 and runs with no picture; frame counter on screen | it fits and runs; how much CPU the game logic takes |
 | M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer (done: first version) | what it looks like, frames per second |
-| M3 | Drawing split over both SH2s | speed |
+| M3 | Drawing split over both SH2s (done: first version) | speed |
 | M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects | – |
 | M5 | Pad, menus, high scores saved in the cart | a playable disc |
 

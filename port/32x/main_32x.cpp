@@ -39,12 +39,15 @@
 #define CD_COMM12_16          (*(volatile uint16_t *)0x2000402C)
 #define CD_STATE(code)        (CD_COMM12_16 = (uint16_t)(code))
 #define MARS_CMD_CACHE        0x7A5B        /* slave: clear your cache */
+#define MARS_CMD_DRAW         0x4452        /* slave: draw the odd bands of this picture (M3) */
+#define BAND                  16            /* lines per drawing band */
 #define CB_DIAG_TEXT          0             /* Genesis text off: it covers the 32X screen */
 
 #define SH2_WDT_RTCNT         (*(volatile unsigned char *)0xFFFFFE81)
 #define SH2_WDT_WTCSR_TCNT    (*(volatile unsigned short *)0xFFFFFE80)
 #define SH2_WDT_VCR           (*(volatile unsigned short *)0xFFFFFEE4)
 
+#define FAST __attribute__((section(".data.fast"), noinline))   /* runs from SDRAM */
 #define FRAME_WIDTH           320
 #define FRAME_HEIGHT          224
 
@@ -62,6 +65,8 @@ extern "C" void sec_dma1_handler()
     SH2_DMA_CHCR1 = 0;
 }
 
+FAST static void draw_bands(int who, int first, bool profile);
+
 extern "C" void secondary()
 {
     while (1)
@@ -69,8 +74,15 @@ extern "C" void secondary()
         int cmd;
         while ((cmd = MARS_SYS_COMM4) == 0) {}
         if (cmd == MARS_CMD_CACHE)
-            CacheClear();
-        MARS_SYS_COMM4 = 0;                         /* M3: the slave gets the drawing */
+        {
+            CacheClear();                   /* two statements (32x.h macro) */
+        }
+        else if (cmd == MARS_CMD_DRAW)
+        {
+            CacheClear();                   /* see the master's new game state, not old cache lines */
+            draw_bands(1, BAND, false);     /* the odd bands (M3) */
+        }
+        MARS_SYS_COMM4 = 0;
     }
 }
 
@@ -205,71 +217,100 @@ static void halt(const char* why, int32_t code)
     while (1) {}
 }
 
-// --------------------------------------------------------------------- the picture (M2)
+// --------------------------------------------------------------------- the picture (M2/M3)
 /* The frame is drawn 16 lines at a time (port/render_cd32x.cpp) in System 16 colour
    numbers (13 bits: 4096 colours + shadow).  Each band is converted straight into the
-   32X frame buffer in 256-colour mode: every colour the frame uses gets a palette slot
-   the first time it appears (OutRun frames use at most ~160 colours, measured on the PC).
-   The new palette goes into the 32X in the same vertical blank as the buffer swap. */
-#define BAND          16
-#define SLOT_LAST     253           /* slots 1..253 for the game's colours */
-#define SLOT_TEXT     254           /* status line: white on black */
+   32X frame buffer in 256-colour mode: every colour gets a palette slot the first time it
+   appears (OutRun frames use at most ~160 colours, measured on the PC).  The new palette
+   goes into the 32X in the same vertical blank as the buffer swap.
+   M3: the master SH2 draws the even bands, the slave SH2 the odd ones, at the same time.
+   Each SH2 has its own colour slots (master 1..126, slave 127..253), so they never wait
+   for each other; a colour used in both halves simply gets two slots. */
+#define SLOT_TEXT     254           /* status lines: white on black */
 #define SLOT_TEXT_BG  255
 
 extern uint16_t cd32x_palette[];     /* port/video_cd32x.cpp: the game's palette, BGR555 */
+extern uint32_t cd32x_stage_time[6]; /* port/render_cd32x.cpp: time per drawing stage */
+extern uint32_t (*cd32x_clock)();
 
-static uint16_t gBand[S16_WIDTH * BAND];
-static uint8_t  gMap[0x2000];        /* System 16 colour -> slot (0 = none yet this frame) */
-static uint16_t gUsed[256];          /* slot -> System 16 colour */
-static uint16_t gPalNext[256];       /* the palette of the frame being drawn */
-static int      gSlots = 1, gColours = 0, gOverflow = 0;
+struct Colours                       /* one SH2's share of the palette */
+{
+    uint8_t  map[0x2000];            /* System 16 colour -> slot (0 = none yet this picture) */
+    uint16_t used[256];              /* slot -> System 16 colour */
+    uint16_t pal[256];               /* slot -> 32X colour */
+    int32_t  first, last, next, overflow;
+};
+static Colours  gCol[2];
+static uint16_t gBand[2][S16_WIDTH * BAND];
+#define UNCACHED(p) ((__typeof__(p))((uint32_t)(p) | 0x20000000))   /* the other SH2's results */
 
-static uint16_t s16_to_32x(uint16_t pix)
+FAST static uint16_t s16_to_32x(uint16_t pix)
 {
     uint16_t c = cd32x_palette[pix & 0xfff];
     if (pix & 0x1000) c = (uint16_t)((c >> 1) & 0x3def);    /* shadow: half brightness */
     return c ? c : 0x0400;                                   /* 0x0000 is see-through: black = 0x0400 */
 }
 
-static uint32_t new_slot(uint16_t pix)
+FAST static uint32_t new_slot(Colours* c, uint32_t pix)
 {
-    if (gSlots > SLOT_LAST) { gOverflow++; return SLOT_LAST; }
-    uint32_t sl = (uint32_t)gSlots++;
-    gMap[pix] = (uint8_t)sl;
-    gUsed[sl] = pix;
-    gPalNext[sl] = s16_to_32x(pix);
+    if (c->next > c->last) { c->overflow++; return (uint32_t)c->last; }
+    uint32_t sl = (uint32_t)c->next++;
+    c->map[pix] = (uint8_t)sl;
+    c->used[sl] = (uint16_t)pix;
+    c->pal[sl] = s16_to_32x((uint16_t)pix);
     return sl;
 }
 
-static void band_to_fb(int y0, int y1)
+FAST static void colours_reset(Colours* c)
 {
-    const uint16_t* src = gBand;
+    for (int i = c->first; i < c->next; i++) c->map[c->used[i]] = 0;
+    c->next = c->first;
+}
+
+FAST static void band_to_fb(Colours* cl, const uint16_t* src, int y0, int y1)
+{
+    uint8_t* map = cl->map;
     for (int y = y0; y < y1; y++)
     {
         volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
         for (int x = 0; x < S16_WIDTH / 4; x++, src += 4)
         {
-            uint32_t a = gMap[src[0] & 0x1fff]; if (!a) a = new_slot(src[0] & 0x1fff);
-            uint32_t b = gMap[src[1] & 0x1fff]; if (!b) b = new_slot(src[1] & 0x1fff);
-            uint32_t c = gMap[src[2] & 0x1fff]; if (!c) c = new_slot(src[2] & 0x1fff);
-            uint32_t d = gMap[src[3] & 0x1fff]; if (!d) d = new_slot(src[3] & 0x1fff);
+            uint32_t p0 = src[0] & 0x1fff, p1 = src[1] & 0x1fff, p2 = src[2] & 0x1fff, p3 = src[3] & 0x1fff;
+            uint32_t a = map[p0]; if (!a) a = new_slot(cl, p0);
+            uint32_t b = map[p1]; if (!b) b = new_slot(cl, p1);
+            uint32_t c = map[p2]; if (!c) c = new_slot(cl, p2);
+            uint32_t d = map[p3]; if (!d) d = new_slot(cl, p3);
             dst[x] = (a << 24) | (b << 16) | (c << 8) | d;   /* 4 pixels, one 32-bit write */
         }
     }
 }
 
-/* after the buffer swap, in the vertical blank: this frame's colours into the 32X palette */
+/* the bands one SH2 draws: first = 0 (master: even bands) or BAND (odd bands) */
+FAST static void draw_bands(int who, int first, bool profile)
+{
+    Colours* c = &gCol[who];
+    colours_reset(c);
+    for (int y = first; y < S16_HEIGHT; y += 2 * BAND)
+    {
+        Cd32xRender::render_band(gBand[who], y, y + BAND, profile);
+        uint32_t tc = profile ? now() : 0;
+        band_to_fb(c, gBand[who], y, y + BAND);
+        if (profile) cd32x_stage_time[5] += now() - tc;
+    }
+}
+
+/* after the buffer swap, in the vertical blank: this picture's colours into the 32X */
 static void palette_to_cram()
 {
     volatile uint16_t* cram = &MARS_CRAM;
-    gPalNext[SLOT_TEXT] = 0x7FFF;
-    gPalNext[SLOT_TEXT_BG] = 0x0400;
-    for (int i = 1; i < gSlots; i++) cram[i] = gPalNext[i];
-    cram[SLOT_TEXT] = gPalNext[SLOT_TEXT];
-    cram[SLOT_TEXT_BG] = gPalNext[SLOT_TEXT_BG];
-    gColours = gSlots - 1;
-    for (int i = 1; i < gSlots; i++) gMap[gUsed[i]] = 0;    /* next frame starts empty */
-    gSlots = 1;
+    for (int w = 0; w < 2; w++)
+    {
+        const Colours* c = UNCACHED(&gCol[w]);              /* the slave wrote gCol[1] */
+        int next = c->next;
+        for (int i = c->first; i < next; i++) cram[i] = c->pal[i];
+    }
+    cram[SLOT_TEXT] = 0x7FFF;
+    cram[SLOT_TEXT_BG] = 0x0400;
 }
 
 static void overlay(int row, const char* s)                /* one line of 8x8 text */
@@ -353,6 +394,13 @@ int main()
     int pictures = 0, fps = 0;
     uint32_t tickSum = 0, drawSum = 0, tickN = 0, drawN = 0;
     int32_t tickShow = 0, drawShow = 0;
+    int32_t stageShow[8] = { 0 };       /* PR BG TL RD SP TX CV (ms per picture) */
+    uint32_t prepSum = 0, waitSum = 0;
+    int32_t waitShow = 0;
+    cd32x_clock = now;
+    bool useSlave = true, slaveFailed = false;      /* Y on a 6-button pad: slave on/off */
+    gCol[0].first = 1;   gCol[0].last = 126; gCol[0].next = 1;
+    gCol[1].first = 127; gCol[1].last = 253; gCol[1].next = 127;
     uint16_t pad = 0, padOld = 0;
     bool showStatus = true;
 
@@ -369,6 +417,11 @@ int main()
             pad = MARS_SYS_COMM8;
             if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
             if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z)) showStatus = !showStatus;
+            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && !slaveFailed)
+            {
+                useSlave = !useSlave;
+                CacheClear();               /* the master may hold old lines of the slave's colours */
+            }
             padOld = pad;
 
             uint32_t t0 = now();
@@ -379,10 +432,27 @@ int main()
 
         uint32_t t1 = now();
         Cd32xRender::begin_frame();
-        for (int y = 0; y < S16_HEIGHT; y += BAND)
+        uint32_t t2 = now();
+        prepSum += t2 - t1;
+        if (useSlave)
         {
-            Cd32xRender::render_band(gBand, y, y + BAND);
-            band_to_fb(y, y + BAND);
+            MARS_SYS_COMM4 = MARS_CMD_DRAW;         /* slave: odd bands, at the same time */
+            draw_bands(0, 0, true);                 /* master: even bands */
+            uint32_t tw = now();
+            int32_t n;
+            for (n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++)
+                for (volatile int k = 0; k < 8; k++) {}
+            if (MARS_SYS_COMM4 != 0)        /* no answer: draw alone from now on */
+            {
+                useSlave = false; slaveFailed = true;
+                CacheClear();
+            }
+            waitSum += now() - tw;
+        }
+        else
+        {
+            draw_bands(0, 0, true);
+            draw_bands(1, BAND, true);
         }
         drawSum += now() - t1; drawN++;
 
@@ -392,17 +462,31 @@ int main()
             fps = pictures; pictures = 0;
             tickShow = tenthsMs(tickSum / (tickN ? tickN : 1));
             drawShow = tenthsMs(drawSum / (drawN ? drawN : 1));
+            uint32_t dn = drawN ? drawN : 1;
+            stageShow[0] = tenthsMs(prepSum / dn);
+            for (int i = 0; i < 6; i++) { stageShow[i + 1] = tenthsMs(cd32x_stage_time[i] / dn); cd32x_stage_time[i] = 0; }
+            waitShow = tenthsMs(waitSum / dn);
+            prepSum = waitSum = 0;
             tickSum = drawSum = tickN = drawN = 0;
         }
         if (showStatus)
         {
+            int cols = (gCol[0].next - gCol[0].first) + (UNCACHED(&gCol[1])->next - gCol[1].first);
             char b[41], *p = putStr(b, "FPS"); p = putDec(p, fps, 3);
             p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
             p = putStr(p, " DRAW"); p = putMs(p, drawShow);
-            p = putStr(p, " COL"); p = putDec(p, gColours, 4);
-            if (gOverflow) { p = putStr(p, " !"); }
+            p = putStr(p, " COL"); p = putDec(p, cols, 4);
             *p = 0;
             overlay(27, b);
+            /* master's share, ms per picture: PR prepare, BG road sky, TL tiles, RD road,
+               SP sprites, TX text, CV convert to 32X pixels, W wait for the slave */
+            static const char* const names[7] = { "PR", "BG", "TL", "RD", "SP", "TX", "CV" };
+            p = b;
+            for (int i = 0; i < 7; i++) { p = putStr(p, names[i]); p = putDec(p, (stageShow[i] + 5) / 10, 2); }
+            p = putStr(p, " W"); p = putDec(p, (waitShow + 5) / 10, 2);
+            p = putStr(p, useSlave ? " 2CPU" : (slaveFailed ? " S!" : " 1CPU"));
+            *p = 0;
+            overlay(26, b);
         }
 
         pageFlip();                     /* swaps at the next vertical blank */
