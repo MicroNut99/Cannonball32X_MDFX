@@ -8,7 +8,7 @@ mkdir -p "$OUT"
 FLAGS="-include stddef.h -std=c++11 -O1 -g -DCD32X -fno-exceptions -fno-rtti -w -I$HERE/port/include -I$SRC"
 FILES="$(ls "$SRC"/engine/*.cpp) $SRC/trackloader.cpp \
        $SRC/hwvideo/hwtiles.cpp $SRC/hwvideo/hwsprites.cpp $SRC/hwvideo/hwroad.cpp \
-       $HERE/port/cb_core.cpp $HERE/port/video_cd32x.cpp $HERE/port/host_main.cpp"
+       $HERE/port/cb_core.cpp $HERE/port/video_cd32x.cpp $HERE/port/render_cd32x.cpp $HERE/port/host_main.cpp"
 for f in $FILES; do
   g++ $FLAGS -c "$f" -o "$OUT/$(basename "$f" .cpp).o" &
 done

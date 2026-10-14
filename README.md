@@ -8,30 +8,38 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
-**Status: M1 – the game logic runs on the 32X (no picture or sound yet).**
+**Status: M2 – the game on screen (first version: master SH2 only, no sound yet).**
 
 M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode drives itself at
 30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
 33.3 ms).
 
-## Build and test (M1)
+## Build and test
 Needs the same toolchain as OpenLara CD32X (`/opt/toolchains/sega`, or `GENDEV`), Python 3 with PIL.
 
 1. Unzip your OutRun Revision B ROMs into `outrun/` (or pass the folder: `bash build.sh <folder>`).
 2. `bash build.sh` – converts the ROMs to `OUTRUN.PAK` (CRCs checked), builds the SH2 program,
    the CD loader and the Sub-CPU program, and checks the disc.
-3. Burn `subcpu/CDROMPlayer.iso` and boot it with the 32X and the RAM cart.
+3. Burn `subcpu/CDROMPlayer.cue` and boot it with the 32X and the RAM cart.
 
-What you should see: the boot splash, then *LOADING OUTRUN.PAK* with a percentage (2.4 MB,
-about 80 CD chunks), then the status screen. The game starts in attract mode (the car drives
-itself: SPEED and ROAD change). START starts a game: STATE goes 7 (music select), 10, 12
-(racing). B accelerates, A brakes, C changes gear.
-**LOGIC MS** is the important number: the SH2 time for one game tick (average and worst over
-a second). Green = under 33.3 ms (fits a 30 fps frame), red = over. TICKS/S should read 30.
+Boot splash, *LOADING OUTRUN.PAK* with a percentage, then the game: attract mode first, START
+starts a race. B accelerates, A brakes, C changes gear, MODE changes the view.
+Status line at the bottom (Z on a 6-button pad hides it): **FPS** pictures per second,
+**LOGIC** ms per game tick, **DRAW** ms per picture, **COL** colours in the picture.
 
 Red screen = the pack could not be loaded or is not valid (the code is shown).
 
-PC check without the console (no picture): `bash port/build_host.sh && ./cb_host OUTRUN.PAK`.
+PC check without the console: `bash port/build_host.sh && ./cb_host OUTRUN.PAK 3600 <folder>`
+plays two minutes, writes a picture every 2 s into the folder and prints the colour count.
+
+### How the picture is made (M2)
+- Cannonball draws a frame into a 143 KB buffer; the 32X has 256 KB of RAM in all. Here the
+  same drawing code (road, tile layers, sprites, text) runs 16 lines at a time
+  (`port/render_cd32x.cpp`), and each band goes straight into the frame buffer.
+- 256-colour mode, palette rebuilt every frame: a colour gets a slot when it first appears.
+  OutRun frames use 84 colours on average and at most 156 (two minutes of attract and race,
+  measured on the PC). The palette is written in the same vertical blank as the buffer swap.
+- The game logic keeps 30 ticks a second; while drawing is slower, up to 2 ticks run per picture.
 
 ## Plan
 
@@ -48,7 +56,7 @@ PC check without the console (no picture): `bash port/build_host.sh && ./cb_host
 |---|---|---|
 | M0 | Repo, upstream source, plan | – |
 | M1 | Engine compiles for the SH2 and runs with no picture; frame counter on screen | it fits and runs; how much CPU the game logic takes |
-| M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer | what it looks like, frames per second |
+| M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer (done: first version) | what it looks like, frames per second |
 | M3 | Drawing split over both SH2s | speed |
 | M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects | – |
 | M5 | Pad, menus, high scores saved in the cart | a playable disc |

@@ -30,7 +30,7 @@ LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
 
 FILES_XX = $(wildcard $(SRC)/engine/*.cpp) $(SRC)/trackloader.cpp \
            $(SRC)/hwvideo/hwtiles.cpp $(SRC)/hwvideo/hwsprites.cpp $(SRC)/hwvideo/hwroad.cpp \
-           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp main_32x.cpp heap_32x.cpp
+           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp
 
 # crt0 first (ROM header at 0)
 OBJS = $(BUILD)/crt0.o $(addprefix $(BUILD)/, $(notdir $(FILES_XX:%.cpp=%.o)))

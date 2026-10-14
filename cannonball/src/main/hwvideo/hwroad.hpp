@@ -5,6 +5,9 @@
 class HWRoad
 {
 public:
+#ifdef CD32X
+    friend class Cd32xRender;   // CD32X: the band renderer (port/render_cd32x.cpp)
+#endif
     HWRoad();
     ~HWRoad();
 

@@ -5,7 +5,7 @@
     scripted pad: attract mode, then Start, then drive (accelerate, steer a bit).
     Prints the game state every second, and writes the final state for checking.
 
-        port/build_host.sh  &&  ./cb_host OUTRUN.PAK [frames]
+        port/build_host.sh  &&  ./cb_host OUTRUN.PAK [frames] [picture folder]
 ***************************************************************************/
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +14,66 @@
 #include "engine/oinitengine.hpp"
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
+#include "render_cd32x.hpp"
+#include <string.h>
+
+extern uint16_t cd32x_palette[];
+
+/* the pack holds tiles and sprites as big-endian 32-bit words (the SH2's order) */
+static void swap32(uint8_t* pack, int section)
+{
+    const uint8_t* h = pack + 12 + section * 8;
+    uint32_t off = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+    uint32_t len = (h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7];
+    for (uint32_t i = 0; i < len; i += 4)
+    {
+        uint8_t* q = pack + off + i, t;
+        t = q[0]; q[0] = q[3]; q[3] = t; t = q[1]; q[1] = q[2]; q[2] = t;
+    }
+}
+
+static uint16_t frame[S16_WIDTH * S16_HEIGHT];
+static int colours_max = 0, colours_sum = 0, colours_n = 0, over256 = 0;
+
+static uint16_t to555(uint16_t pix)          /* bit 12 = shadow: half brightness */
+{
+    uint16_t c = cd32x_palette[pix & 0xfff];
+    return (pix & 0x1000) ? (uint16_t)((c >> 1) & 0x3def) : c;
+}
+
+static void render_and_check(int n, const char* dir)
+{
+    Cd32xRender::begin_frame();
+    for (int y = 0; y < S16_HEIGHT; y += 16)
+        Cd32xRender::render_band(frame + y * S16_WIDTH, y, y + 16);
+
+    static uint8_t seen[0x8000];
+    memset(seen, 0, sizeof(seen));
+    int count = 0;
+    for (int i = 0; i < S16_WIDTH * S16_HEIGHT; i++)
+    {
+        uint16_t c = to555(frame[i]);
+        if (!seen[c]) { seen[c] = 1; count++; }
+    }
+    if (count > colours_max) colours_max = count;
+    colours_sum += count; colours_n++;
+    if (count > 256) over256++;
+
+    if (dir)
+    {
+        char name[256];
+        snprintf(name, sizeof(name), "%s/f%05d.ppm", dir, n);
+        FILE* f = fopen(name, "wb");
+        fprintf(f, "P6 %d %d 255\n", S16_WIDTH, S16_HEIGHT);
+        for (int i = 0; i < S16_WIDTH * S16_HEIGHT; i++)
+        {
+            uint16_t c = to555(frame[i]);
+            uint8_t rgb[3] = { (uint8_t)((c & 31) << 3), (uint8_t)(((c >> 5) & 31) << 3), (uint8_t)(((c >> 10) & 31) << 3) };
+            fwrite(rgb, 1, 3, f);
+        }
+        fclose(f);
+    }
+}
 
 int main(int argc, char** argv)
 {
@@ -25,7 +85,10 @@ int main(int argc, char** argv)
     if (fread(pack, 1, len, f) != (size_t)len) return 1;
     fclose(f);
 
+    swap32(pack, PACK_TILES);
+    swap32(pack, PACK_SPRITES);
     if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
+    const char* dir = argc > 3 ? argv[3] : 0;      // folder for pictures (every 2 s)
     int frames = argc > 2 ? atoi(argv[2]) : 30 * 120;
 
     int last_state = -1;
@@ -38,6 +101,7 @@ int main(int argc, char** argv)
         if (t > 30 * 8)             pad = 0x0010;   // B: accelerate
         if (t > 30 * 12 && ((t / 30) % 6) == 0) pad |= 0x0004;  // steer left now and then
         cb_tick(pad);
+        render_and_check(i, (dir && i % 60 == 0) ? dir : 0);
 
         if (outrun.game_state != last_state || i % 30 == 0)
         {
@@ -48,5 +112,7 @@ int main(int argc, char** argv)
             last_state = outrun.game_state;
         }
     }
+    printf("colours per frame: max %d, average %d, frames over 256: %d of %d\n",
+           colours_max, colours_n ? colours_sum / colours_n : 0, over256, colours_n);
     return 0;
 }

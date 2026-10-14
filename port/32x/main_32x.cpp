@@ -26,6 +26,8 @@
 #include "engine/oinputs.hpp"
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
+#include "render_cd32x.hpp"
+#include "globals.hpp"
 
 #define CD_CMD_OPEN_FILE      38
 #define CD_CMD_CHUNK_TO_CART  46
@@ -203,33 +205,88 @@ static void halt(const char* why, int32_t code)
     while (1) {}
 }
 
-// --------------------------------------------------------------------- status screen
-static void status(uint16_t pad, int32_t avgTenths, int32_t maxTenths, int tps)
+// --------------------------------------------------------------------- the picture (M2)
+/* The frame is drawn 16 lines at a time (port/render_cd32x.cpp) in System 16 colour
+   numbers (13 bits: 4096 colours + shadow).  Each band is converted straight into the
+   32X frame buffer in 256-colour mode: every colour the frame uses gets a palette slot
+   the first time it appears (OutRun frames use at most ~160 colours, measured on the PC).
+   The new palette goes into the 32X in the same vertical blank as the buffer swap. */
+#define BAND          16
+#define SLOT_LAST     253           /* slots 1..253 for the game's colours */
+#define SLOT_TEXT     254           /* status line: white on black */
+#define SLOT_TEXT_BG  255
+
+extern uint16_t cd32x_palette[];     /* port/video_cd32x.cpp: the game's palette, BGR555 */
+
+static uint16_t gBand[S16_WIDTH * BAND];
+static uint8_t  gMap[0x2000];        /* System 16 colour -> slot (0 = none yet this frame) */
+static uint16_t gUsed[256];          /* slot -> System 16 colour */
+static uint16_t gPalNext[256];       /* the palette of the frame being drawn */
+static int      gSlots = 1, gColours = 0, gOverflow = 0;
+
+static uint16_t s16_to_32x(uint16_t pix)
 {
-    char b[41], *p;
-    p = putStr(b, "STATE "); p = putDec(p, outrun.game_state, 2);
-    p = putStr(p, "   TICKS/S "); p = putDec(p, tps, 2); *p = 0;
-    text(1, 3, b, C_WHITE);
+    uint16_t c = cd32x_palette[pix & 0xfff];
+    if (pix & 0x1000) c = (uint16_t)((c >> 1) & 0x3def);    /* shadow: half brightness */
+    return c ? c : 0x0400;                                   /* 0x0000 is see-through: black = 0x0400 */
+}
 
-    p = putStr(b, "SPEED "); p = putDec(p, (int32_t)(oinitengine.car_increment >> 16), 4);
-    p = putStr(p, "  ROAD "); p = putDec(p, (int32_t)(oroad.road_pos >> 16), 6); *p = 0;
-    text(1, 5, b, C_WHITE);
+static uint32_t new_slot(uint16_t pix)
+{
+    if (gSlots > SLOT_LAST) { gOverflow++; return SLOT_LAST; }
+    uint32_t sl = (uint32_t)gSlots++;
+    gMap[pix] = (uint8_t)sl;
+    gUsed[sl] = pix;
+    gPalNext[sl] = s16_to_32x(pix);
+    return sl;
+}
 
-    p = putStr(b, "SCORE "); p = putHex(p, ostats.score, 8);
-    p = putStr(p, "  TIME "); p = putHex(p, ostats.time_counter, 2); *p = 0;
-    text(1, 6, b, C_WHITE);
+static void band_to_fb(int y0, int y1)
+{
+    const uint16_t* src = gBand;
+    for (int y = y0; y < y1; y++)
+    {
+        volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
+        for (int x = 0; x < S16_WIDTH / 4; x++, src += 4)
+        {
+            uint32_t a = gMap[src[0] & 0x1fff]; if (!a) a = new_slot(src[0] & 0x1fff);
+            uint32_t b = gMap[src[1] & 0x1fff]; if (!b) b = new_slot(src[1] & 0x1fff);
+            uint32_t c = gMap[src[2] & 0x1fff]; if (!c) c = new_slot(src[2] & 0x1fff);
+            uint32_t d = gMap[src[3] & 0x1fff]; if (!d) d = new_slot(src[3] & 0x1fff);
+            dst[x] = (a << 24) | (b << 16) | (c << 8) | d;   /* 4 pixels, one 32-bit write */
+        }
+    }
+}
 
-    p = putStr(b, "GEAR "); p = putStr(p, oinputs.gear ? "HI" : "LO");
-    p = putStr(p, "   SOUND "); p = putHex(p, cb_last_sound, 2);
-    p = putStr(p, "   PAD "); p = putHex(p, pad, 4); *p = 0;
-    text(1, 7, b, C_WHITE);
+/* after the buffer swap, in the vertical blank: this frame's colours into the 32X palette */
+static void palette_to_cram()
+{
+    volatile uint16_t* cram = &MARS_CRAM;
+    gPalNext[SLOT_TEXT] = 0x7FFF;
+    gPalNext[SLOT_TEXT_BG] = 0x0400;
+    for (int i = 1; i < gSlots; i++) cram[i] = gPalNext[i];
+    cram[SLOT_TEXT] = gPalNext[SLOT_TEXT];
+    cram[SLOT_TEXT_BG] = gPalNext[SLOT_TEXT_BG];
+    gColours = gSlots - 1;
+    for (int i = 1; i < gSlots; i++) gMap[gUsed[i]] = 0;    /* next frame starts empty */
+    gSlots = 1;
+}
 
-    p = putStr(b, "LOGIC MS "); p = putMs(p, avgTenths);
-    p = putStr(p, "  MAX "); p = putMs(p, maxTenths); *p = 0;
-    text(1, 9, b, maxTenths > 333 ? C_RED : C_GREEN);  /* 33.3 ms = one 30 fps frame */
-
-    text(1, 12, "B GAS  A BRAKE  C GEAR  START", C_GREY);
-    text(1, 13, "MODE VIEW    (NO PICTURE YET: M2)", C_GREY);
+static void overlay(int row, const char* s)                /* one line of 8x8 text */
+{
+    for (int col = 0; *s && col < 40; s++, col++)
+    {
+        int ch = (uint8_t)*s - 0x20;
+        if (ch < 0 || ch >= (int)(sizeof(font8x8) / 8)) ch = 0;
+        for (int y = 0; y < 8; y++)
+        {
+            uint8_t bits = font8x8[ch][y];
+            volatile uint16_t* r = fbRow(row * 8 + y) + col * 4;
+            for (int x = 0; x < 4; x++, bits <<= 2)
+                r[x] = (uint16_t)((((bits & 0x80) ? SLOT_TEXT : SLOT_TEXT_BG) << 8) |
+                                  ((bits & 0x40) ? SLOT_TEXT : SLOT_TEXT_BG));
+        }
+    }
 }
 
 // --------------------------------------------------------------------- main
@@ -287,43 +344,71 @@ int main()
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);
 
-    int32_t last = gFrameIndex;
-    int32_t secFrame = last;
-    int ticks = 0, tps = 0;
-    uint32_t sum = 0, worst = 0, n = 0;
-    int32_t avgShow = 0, maxShow = 0;
-    uint16_t pad = 0;
+    /* Game logic: 30 ticks a second (one per 2 vblanks), at most 2 ticks per picture, so
+       the game keeps its speed while drawing is slower than the logic (M3: drawing split
+       over both SH2s).  Status line at the bottom: Z on a 6-button pad hides/shows it. */
+    int32_t lastTick = gFrameIndex;
+    int32_t secFrame = lastTick;
     int vsync = (MARS_VDP_DISPMODE & MARS_NTSC_FORMAT) ? 60 : 50;
+    int pictures = 0, fps = 0;
+    uint32_t tickSum = 0, drawSum = 0, tickN = 0, drawN = 0;
+    int32_t tickShow = 0, drawShow = 0;
+    uint16_t pad = 0, padOld = 0;
+    bool showStatus = true;
 
     while (1)
     {
-        int32_t frame;
-        while ((frame = gFrameIndex) - last < 2) {}         /* 30 ticks a second (NTSC) */
-        last = frame;                                       /* M1: late ticks are dropped */
+        int32_t due;
+        while ((due = (gFrameIndex - lastTick) >> 1) < 1) {}
+        if (due > 2) { lastTick = gFrameIndex - 4; due = 2; }   /* too far behind: let time go */
 
-        MARS_SYS_COMM2 = 0;
-        cdCmd(CD_CMD_GET_PAD);
-        pad = MARS_SYS_COMM8;
-        if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
-
-        uint32_t t0 = now();
-        cb_tick(pad);
-        uint32_t dt = now() - t0;
-        sum += dt; n++; if (dt > worst) worst = dt;
-        ticks++;
-
-        if (frame - secFrame >= vsync)
+        for (int i = 0; i < due; i++)
         {
-            secFrame += vsync;
-            tps = ticks; ticks = 0;
-            avgShow = tenthsMs(sum / (n ? n : 1));
-            maxShow = tenthsMs(worst);
-            sum = worst = n = 0;
+            MARS_SYS_COMM2 = 0;
+            cdCmd(CD_CMD_GET_PAD);
+            pad = MARS_SYS_COMM8;
+            if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
+            if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z)) showStatus = !showStatus;
+            padOld = pad;
+
+            uint32_t t0 = now();
+            cb_tick(pad);
+            tickSum += now() - t0; tickN++;
+            lastTick += 2;
         }
 
-        pageWait();
-        status(pad, avgShow, maxShow, tps);
-        pageFlip();
+        uint32_t t1 = now();
+        Cd32xRender::begin_frame();
+        for (int y = 0; y < S16_HEIGHT; y += BAND)
+        {
+            Cd32xRender::render_band(gBand, y, y + BAND);
+            band_to_fb(y, y + BAND);
+        }
+        drawSum += now() - t1; drawN++;
+
+        if (gFrameIndex - secFrame >= vsync)
+        {
+            secFrame += vsync;
+            fps = pictures; pictures = 0;
+            tickShow = tenthsMs(tickSum / (tickN ? tickN : 1));
+            drawShow = tenthsMs(drawSum / (drawN ? drawN : 1));
+            tickSum = drawSum = tickN = drawN = 0;
+        }
+        if (showStatus)
+        {
+            char b[41], *p = putStr(b, "FPS"); p = putDec(p, fps, 3);
+            p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
+            p = putStr(p, " DRAW"); p = putMs(p, drawShow);
+            p = putStr(p, " COL"); p = putDec(p, gColours, 4);
+            if (gOverflow) { p = putStr(p, " !"); }
+            *p = 0;
+            overlay(27, b);
+        }
+
+        pageFlip();                     /* swaps at the next vertical blank */
+        pageWait();                     /* ...which has begun now */
+        palette_to_cram();              /* still in the blank: the new frame's colours */
+        pictures++;
     }
     return 0;
 }
