@@ -53,6 +53,9 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
   down) until they meet, so neither waits. The road is drawn as runs of equal pixels: run
   tables built on the PC (OUTRUN.PAK version 2), at most 15 runs per 512-pixel road row.
   Tile lists check the screen position first. All 60 PC test pictures are identical to M2's.
+- M3c: tiles grouped by map row (a band only looks at its rows), only the 43 map columns that
+  can be on screen are scanned, sprites drawn as runs (one fill per sprite pixel, not per
+  screen pixel), the band clear and road background are one fill per line. Pictures identical.
 
 ## Plan
 

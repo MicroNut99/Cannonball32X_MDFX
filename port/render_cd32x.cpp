@@ -49,11 +49,13 @@ extern uint16_t cd32x_palette[];         // port/video_cd32x.cpp: the game's pal
 uint32_t cd32x_stage_time[6];            // profiler (main_32x.cpp)
 uint32_t (*cd32x_clock)() = 0;
 
-struct TileDraw { int16_t x, y; uint16_t code, pal; };
+struct TileDraw { int16_t x; uint16_t code, pal; };
+struct TileRow  { int16_t y; uint16_t first, count; };    // one map row: same y for all its tiles
 
-enum { L_BG, L_FG, L_TEXT, L_COUNT, MAX_TILES = 1280 };
+enum { L_BG, L_FG, L_TEXT, L_COUNT, MAX_TILES = 1280, MAX_ROWS = 64 };
 static TileDraw gTiles[L_COUNT][MAX_TILES];
-static int gTileCount[L_COUNT];
+static TileRow  gRows[L_COUNT][MAX_ROWS];                 // M3c: a band looks only at its rows
+static int gRowCount[L_COUNT];
 static bool gRoadFg;
 static uint8_t road1_wins[2][64];        // road foreground: does road 1 win? (begin_frame)
 
@@ -137,6 +139,10 @@ void Cd32xRender::collect_tile_layer(hwtiles* t, int list, uint8_t page_index, u
 
     int xoff = (int)(((uint32_t)(t->x_clamp - (int)xScroll)) & 0x3ff);
     int xmin = -t->x_clamp;
+    /* M3c: only the ~42 map columns that can be on screen: x = 8 * mx - xoff (+ 1024 below
+       xmin) must be in (-8, 320); the first such mx is ((xoff - 7) / 8) rounded up, mod 128 */
+    int m0 = ((xoff - 7 + 1024 + 7) >> 3) & 127;
+    int rows = 0;
 
     for (int my = 0; my < 64; my++)
     {
@@ -147,12 +153,14 @@ void Cd32xRender::collect_tile_layer(hwtiles* t, int list, uint8_t page_index, u
         uint32_t pagesL = (my < 32) ? (EffPage & 0x0f) : ((EffPage >> 8) & 0x0f);
         uint32_t pagesR = (my < 32) ? ((EffPage >> 4) & 0x0f) : ((EffPage >> 12) & 0x0f);
         uint32_t rowOff = (2 * 64 * (uint32_t)my) & 0xfff;
+        int first = n;
 
-        for (int mx = 0; mx < 128; mx++)
+        for (int k = 0; k < 43; k++)
         {
+            int mx = (m0 + k) & 127;
             int x = 8 * mx - xoff;
             if (x < xmin) x += 1024;
-            if (x <= -8 || x >= W) continue;                 // not on screen: skip early
+            if (x <= -8 || x >= W) continue;                 // not on screen
 
             uint32_t ActPage = (mx < 64) ? pagesL : pagesR;
             uint32_t TileIndex = 64 * 32 * 2 * ActPage + rowOff + ((2 * (uint32_t)mx) & 0x7f);
@@ -167,20 +175,26 @@ void Cd32xRender::collect_tile_layer(hwtiles* t, int list, uint8_t page_index, u
             if (n < MAX_TILES)
             {
                 TileDraw& d = gTiles[list][n++];
-                d.x = (int16_t)x; d.y = (int16_t)y; d.code = (uint16_t)Code;
+                d.x = (int16_t)x; d.code = (uint16_t)Code;
                 d.pal = (uint16_t)(((Data >> 6) & 0x7f) << 3);   // (Colour << nColourDepth) | mask 0
             }
         }
+        if (n > first && rows < MAX_ROWS)
+        {
+            TileRow& r = gRows[list][rows++];
+            r.y = (int16_t)y; r.first = (uint16_t)first; r.count = (uint16_t)(n - first);
+        }
     }
-    gTileCount[list] = n;
+    gRowCount[list] = rows;
 }
 
 /* hwtiles::render_text_layer's tile selection: x = 8 * mx - 192 > -8, so only mx 24..63 show */
 void Cd32xRender::collect_text_layer(hwtiles* t, int list, uint8_t priority_draw)
 {
-    int n = 0;
+    int n = 0, rows = 0;
     for (int my = 0; my < 28; my++)                          // y = 8 * my < 224
     {
+        int first = n;
         for (int mx = 24; mx < 64; mx++)                     // x = 8 * mx - 192 in (-8, 320)
         {
             int TileIndex = (my * 64 + mx) * 2;
@@ -191,42 +205,74 @@ void Cd32xRender::collect_text_layer(hwtiles* t, int list, uint8_t priority_draw
             Code += t->tile_banks[0] * 0x1000;
             Code &= (hwtiles::NUM_TILES - 1);
             if (Code == 0) continue;
-            int x = 8 * mx - 192, y = 8 * my;
             if (n < MAX_TILES)
             {
                 TileDraw& d = gTiles[list][n++];
-                d.x = (int16_t)x; d.y = (int16_t)y; d.code = (uint16_t)Code; d.pal = (uint16_t)(Colour << 3);
+                d.x = (int16_t)(8 * mx - 192); d.code = (uint16_t)Code; d.pal = (uint16_t)(Colour << 3);
             }
         }
+        if (n > first)
+        {
+            TileRow& r = gRows[list][rows++];
+            r.y = (int16_t)(8 * my); r.first = (uint16_t)first; r.count = (uint16_t)(n - first);
+        }
     }
-    gTileCount[list] = n;
+    gRowCount[list] = rows;
 }
 
 /* render8x8_tile_mask(_clip)_lores, clipped to the band */
 FAST void Cd32xRender::draw_tiles(Cd32xColours* cl, const uint32_t* tiles, int list, uint8_t* buf, int y0, int y1)
 {
-    const TileDraw* d = gTiles[list];
-    for (int i = gTileCount[list]; i > 0; i--, d++)
+    const TileRow* row = gRows[list];
+    for (int ri = gRowCount[list]; ri > 0; ri--, row++)
     {
-        int ty0 = d->y, ty1 = d->y + 8;
-        if (ty1 <= y0 || ty0 >= y1) continue;
+        int ty0 = row->y, ty1 = row->y + 8;
+        if (ty1 <= y0 || ty0 >= y1) continue;                // M3c: whole map rows skipped
         int r0 = ty0 < y0 ? y0 - ty0 : 0;
         int r1 = ty1 > y1 ? 8 - (ty1 - y1) : 8;
-        const uint32_t* pTileData = tiles + ((uint32_t)d->code << 3) + r0;
-        uint8_t* row = buf + (ty0 + r0 - y0) * W + d->x;
-        uint32_t nPalette = d->pal;
-        bool clipx = d->x < 0 || d->x > W - 8;
+        uint8_t* line0 = buf + (ty0 + r0 - y0) * W;
+        const TileDraw* d = gTiles[list] + row->first;
 
-        for (int r = r0; r < r1; r++, row += W)
+        for (int i = row->count; i > 0; i--, d++)
         {
-            uint32_t p0 = *pTileData++;
-            if (p0 == 0) continue;
-            for (int k = 0; k < 8; k++, p0 <<= 4)            // fixed shifts only
+            const uint32_t* pTileData = tiles + ((uint32_t)d->code << 3) + r0;
+            uint8_t* line = line0 + d->x;
+            uint32_t nPalette = d->pal;
+            uint8_t ts[16];                                   // this tile's slots, made when needed
+            *(uint32_t*)&ts[0] = 0; *(uint32_t*)&ts[4] = 0; *(uint32_t*)&ts[8] = 0; *(uint32_t*)&ts[12] = 0;
+
+            if (d->x >= 0 && d->x <= W - 8)
             {
-                uint32_t c = p0 >> 28;
-                if (!c) continue;
-                if (clipx && (d->x + k < 0 || d->x + k >= W)) continue;
-                row[k] = (uint8_t)SLOT(cl, nPalette + c);
+                for (int r = r0; r < r1; r++, line += W)
+                {
+                    uint32_t p0 = *pTileData++;
+                    if (p0 == 0) continue;
+                    for (int k = 0; k < 8; k++, p0 <<= 4)    // fixed shifts only
+                    {
+                        uint32_t c = p0 >> 28;
+                        if (!c) continue;
+                        uint32_t sl = ts[c];
+                        if (!sl) sl = ts[c] = (uint8_t)SLOT(cl, nPalette + c);
+                        line[k] = (uint8_t)sl;
+                    }
+                }
+            }
+            else
+            {
+                for (int r = r0; r < r1; r++, line += W)
+                {
+                    uint32_t p0 = *pTileData++;
+                    if (p0 == 0) continue;
+                    for (int k = 0; k < 8; k++, p0 <<= 4)
+                    {
+                        uint32_t c = p0 >> 28;
+                        int sx = d->x + k;
+                        if (!c || sx < 0 || sx >= W) continue;
+                        uint32_t sl = ts[c];
+                        if (!sl) sl = ts[c] = (uint8_t)SLOT(cl, nPalette + c);
+                        line[k] = (uint8_t)sl;
+                    }
+                }
             }
         }
     }
@@ -236,7 +282,9 @@ FAST void Cd32xRender::draw_tiles(Cd32xColours* cl, const uint32_t* tiles, int l
 /* HWRoad::render_background_lores for lines y0..y1-1 */
 FAST void Cd32xRender::road_background(Cd32xColours* cl, HWRoad& r, uint8_t* buf, int y0, int y1)
 {
+    /* M3c: also the band clear (colour 0 where the road background doesn't draw): one fill per line */
     uint16_t* roadram = r.ramBuff;
+    uint32_t clear = SLOT(cl, 0);
     for (int y = y0; y < y1; y++)
     {
         uint32_t data0 = roadram[0x000 + y];
@@ -249,8 +297,7 @@ FAST void Cd32xRender::road_background(Cd32xColours* cl, HWRoad& r, uint8_t* buf
             case 2: if (data1 & 0x800) color = data1 & 0x7f; else if (data0 & 0x800) color = data0 & 0x7f; break;
             case 3: if (data1 & 0x800) color = data1 & 0x7f; break;
         }
-        if (color != -1)
-            fill8(buf + (y - y0) * W, W, SLOT(cl, (uint32_t)(color | r.color_offset3)));
+        fill8(buf + (y - y0) * W, W, color != -1 ? SLOT(cl, (uint32_t)(color | r.color_offset3)) : clear);
     }
 }
 
@@ -376,18 +423,37 @@ FAST void Cd32xRender::road_foreground(Cd32xColours* cl, HWRoad& r, uint8_t* buf
 }
 
 // ----------------------------------------------------------------------- sprites
-/* upstream's draw_pixel, with palette slots (sl: this sprite's slots, made when needed) */
-#define draw_pixel()                                                            \
+/* M3c: upstream's draw_pixel loop, as runs.  One nibble covers n screen pixels (n = the
+   steps of xacc below 0x200); transparent nibbles (0, 15) only move x, others fill the run
+   clipped to the screen.  Shadow (0xa) stays per pixel. */
+#define RUN(SH)                                                                 \
 {                                                                               \
-    if (x >= 0 && x < W && pix != 0 && pix != 15)                               \
+    uint32_t pix = (pixels >> SH) & 0xf, n = 0;                                 \
+    while (xacc < 0x200) { n++; xacc += hzoom; }                                \
+    xacc -= 0x200;                                                              \
+    if (n)                                                                      \
     {                                                                           \
-        if (shadow && pix == 0xa)                                               \
-            pPixel[x] = (uint8_t)SLOT(cl, (cl->used[pPixel[x]] & 0xfff) | 0x1000); \
-        else                                                                    \
+        int32_t xa, xb;                                                         \
+        if (xdelta > 0) { xa = x; x += (int32_t)n; xb = x; }                    \
+        else            { xb = x + 1; x -= (int32_t)n; xa = x + 1; }            \
+        if (pix != 0 && pix != 15)                                              \
         {                                                                       \
-            uint32_t s_ = sl[pix];                                              \
-            if (!s_) s_ = sl[pix] = (uint8_t)SLOT(cl, (uint32_t)(pix | color)); \
-            pPixel[x] = (uint8_t)s_;                                            \
+            if (xa < 0) xa = 0;                                                 \
+            if (xb > W) xb = W;                                                 \
+            if (xa < xb)                                                        \
+            {                                                                   \
+                uint8_t* p_ = pPixel + xa;                                      \
+                uint8_t* e_ = pPixel + xb;                                      \
+                if (shadow && pix == 0xa)                                       \
+                    for (; p_ < e_; p_++)                                       \
+                        *p_ = (uint8_t)SLOT(cl, (cl->used[*p_] & 0xfff) | 0x1000); \
+                else                                                            \
+                {                                                               \
+                    uint32_t s_ = sl[pix];                                      \
+                    if (!s_) s_ = sl[pix] = (uint8_t)SLOT(cl, (uint32_t)(pix | color)); \
+                    for (; p_ < e_; p_++) *p_ = (uint8_t)s_;                    \
+                }                                                               \
+            }                                                                   \
         }                                                                       \
     }                                                                           \
 }
@@ -431,9 +497,9 @@ FAST void Cd32xRender::draw_sprites(Cd32xColours* cl, hwsprites* s, uint8_t* buf
         int32_t vzoom  = (int32_t)(w3 & 0x7ff);
         int32_t flip   = (int32_t)(((~w4) >> 14) & 1);
         int32_t xdelta = ((w4 & 0x2000) != 0) ? 1 : -1;
-        int32_t hzoom  = (int32_t)(w4 & 0x7ff);
+        uint32_t hzoom = w4 & 0x7ff;
         int32_t color  = hwsprites::COLOR_BASE + (int32_t)((w5 & 0x7f) << 4);
-        int32_t x, pix;
+        int32_t x;
         uint8_t sl[16] = { 0 };
 
         if (xpos < 0x80 && xdelta < 0) xpos += 0x200;
@@ -452,7 +518,7 @@ FAST void Cd32xRender::draw_sprites(Cd32xColours* cl, hwsprites* s, uint8_t* buf
             /* after k lines upstream has added pitch * ((k * vzoom) >> 9) to addr */
             uint32_t laddr = addr + pitch * (int32_t)(((uint32_t)k * (uint32_t)vzoom) >> 9);
             uint8_t* pPixel = buf + (y - y0) * W;
-            int32_t xacc = 0;
+            uint32_t xacc = 0;
 
             if (flip == 0)
             {
@@ -460,14 +526,14 @@ FAST void Cd32xRender::draw_sprites(Cd32xColours* cl, hwsprites* s, uint8_t* buf
                 for (x = xpos; (xdelta > 0 && x < W) || (xdelta < 0 && x >= 0); )
                 {
                     uint32_t pixels = spritedata[++cur];
-                    pix = (pixels >> 28) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 24) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 20) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 16) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 12) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >>  8) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >>  4) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >>  0) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                    RUN(28)
+                    RUN(24)
+                    RUN(20)
+                    RUN(16)
+                    RUN(12)
+                    RUN(8)
+                    RUN(4)
+                    RUN(0)
                     if ((pixels & 0x000000f0) == 0x000000f0) break;
                 }
             }
@@ -477,14 +543,14 @@ FAST void Cd32xRender::draw_sprites(Cd32xColours* cl, hwsprites* s, uint8_t* buf
                 for (x = xpos; (xdelta > 0 && x < W) || (xdelta < 0 && x >= 0); )
                 {
                     uint32_t pixels = spritedata[--cur];
-                    pix = (pixels >>  0) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >>  4) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >>  8) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 12) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 16) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 20) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 24) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
-                    pix = (pixels >> 28) & 0xf; while (xacc < 0x200) { draw_pixel(); x += xdelta; xacc += hzoom; } xacc -= 0x200;
+                    RUN(0)
+                    RUN(4)
+                    RUN(8)
+                    RUN(12)
+                    RUN(16)
+                    RUN(20)
+                    RUN(24)
+                    RUN(28)
                     if ((pixels & 0x0f000000) == 0x0f000000) break;
                 }
             }
@@ -525,9 +591,11 @@ FAST void Cd32xRender::render_band(Cd32xColours* cl, uint8_t* buf, int y0, int y
     uint32_t t_last = clock ? clock() : 0;
 
     /* upstream keeps the last frame where nothing draws; here: colour 0 */
-    fill8(buf, (uint32_t)((y1 - y0) * W), SLOT(cl, 0));
     if (!video.enabled)
+    {
+        fill8(buf, (uint32_t)((y1 - y0) * W), SLOT(cl, 0));
         return;
+    }
 
     hwtiles* t = video.tile_layer;
     road_background(cl, hwroad, buf, y0, y1);
