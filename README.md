@@ -85,6 +85,8 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
   colour mapping) and a 32768-colour mode (exact colours, at most 288 × 224 – fits the frame
   buffer, 16 pixels cut each side). Decided in M2.
 
+See also [docs/BOOT_DISC_LESSONS.md](docs/BOOT_DISC_LESSONS.md): making the boot disc, what to do and what not to do.
+
 ## Layout
 - `cannonball/` – upstream Cannonball source (commit `27493eb`, Jan 2022). Every change for the
   32X is inside `#ifdef CD32X`: no iostream/std::string, ROM data read straight from the cart
