@@ -11,7 +11,7 @@
 # Power-cycle the console between runs; give each run its own name.
 cd "$(dirname "$0")"
 SECS="${1:-120}"; RUN="${2:-run1}"
-ROM=EDCD_OR_CD32X_EDCD14_V2.32X; CORE=mega-pro.rbf; SDDIR=OR_CD32X
+ROM=EDCD_OR_CD32X_EDCD14_V3.32X; CORE=mega-pro.rbf; SDDIR=OR_CD32X
 LOG="or_${RUN}_log.txt"; POLL="or_${RUN}_poll.txt"
 : > "$LOG"
 say() { echo "$@" | tee -a "$LOG"; }
