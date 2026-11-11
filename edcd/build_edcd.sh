@@ -1,0 +1,87 @@
+#!/bin/bash
+# edcd/build_edcd.sh - OutRun CD32X for the Mega EverDrive PRO (EDCD-1): a disc and its PACKED 14 MB launcher
+#
+#   cd /mnt/s/KoboPort/sega-toolchain-12.1/sega/CannonballCD32X
+#   bash edcd/build_edcd.sh                       ROMs from ./outrun, the BootCamp from ../CD32X-BootCamp
+#   bash edcd/build_edcd.sh /path/to/roms
+#   NAME=OR_CD32X_EDCD14_V2 bash edcd/build_edcd.sh       the disc's and the launcher's name (a new one per build:
+#                                                         the EverDrive keeps saves per launcher name)
+#   BOOTCAMP=/path/to/CD32X-BootCamp  MB=4  ORDBG=0  ROOTDIR=/opt/toolchains/sega
+#
+# Makes, in disc/:
+#   <NAME>.cue + .bin          the disc (the CD32X BootCamp's boot stack, unchanged, with this game on it)
+#   EDCD_<NAME>.32X            the launcher, PACKED: OUTRUN.PAK inside it (tools/or_sdpack.py), 14 MB (MB=4: 4 MB)
+# Copy the launcher to the EverDrive's SD card, the disc in the Sega CD, start the launcher. For the debug core
+# (fpga/ordbg/): its mega-pro.rbf in the same SD folder as the launcher, or both sent over USB
+# (fpga/ordbg/usb/or_usb.bat). Without the core the game says "FPGA CORE: NONE" and runs the same.
+#
+# Why the BootCamp's stack and not this repository's sh2/ and subcpu/ (OpenLara CD32X's): only the BootCamp's
+# stack has the cartridge-boot listener the EverDrive needs (its docs/12). It is used unchanged: the build runs
+# in a copy (build/edcd/), its check_boot.py checks it, and only game_files.h (the file names) is set there.
+# The default build (bash build.sh, the RAM cart disc) is not touched by any of this.
+set -e
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+ROMDIR="${1:-$HERE/outrun}"
+BC="${BOOTCAMP:-$HERE/../CD32X-BootCamp}"
+NAME="${NAME:-OR_CD32X_EDCD14_V1}"
+MB="${MB:-14}"
+ORDBG="${ORDBG:-1}"
+ROOTDIR="${ROOTDIR:-/opt/toolchains/sega}"
+case "$NAME" in *[!A-Za-z0-9_]*|"") echo "*** NAME: letters, digits and _ only"; exit 1;; esac
+[ -f "$BC/build.sh" ] && [ -f "$BC/tools/check_boot.py" ] || { echo "*** no CD32X BootCamp at $BC (set BOOTCAMP=)"; exit 1; }
+[ -x "$ROOTDIR/sh-elf/bin/sh-elf-gcc" ] || { echo "*** no toolchain at $ROOTDIR (set ROOTDIR=)"; exit 1; }
+command -v genisoimage > /dev/null || { echo "*** genisoimage missing (sudo apt install genisoimage)"; exit 1; }
+
+echo "==> 1. OUTRUN.PAK (your ROMs)"
+if [ ! -f "$HERE/OUTRUN.PAK" ] || [ "$ROMDIR" -nt "$HERE/OUTRUN.PAK" ] || [ "$HERE/tools/pack_outrun.py" -nt "$HERE/OUTRUN.PAK" ]; then
+  [ -d "$ROMDIR" ] || { echo "*** no ROM folder $ROMDIR - stopping"; exit 1; }
+  python3 "$HERE/tools/pack_outrun.py" "$ROMDIR" "$HERE/OUTRUN.PAK"
+else
+  echo "    up to date"
+fi
+
+echo "==> 2. the program (CB_EDCD=1 CB_ORDBG=$ORDBG)"
+make -C "$HERE/port/32x" clean > /dev/null
+make -C "$HERE/port/32x" ROOTDIR="$ROOTDIR" CB_EDCD=1 CB_ORDBG="$ORDBG" > "$HERE/port/32x/edcd_build.log" 2>&1 \
+  || { tail -20 "$HERE/port/32x/edcd_build.log"; echo "*** the program did not build"; exit 1; }
+grep -a -q "CHECKING OUTRUN.PAK FROM THE SD CARD" "$HERE/port/32x/Cannonball.32x" || { echo "*** the program has no EDCD part - stopping"; exit 1; }
+
+echo "==> 3. the BootCamp's stack, in a copy (build/edcd/bootcamp)"
+python3 "$BC/tools/check_boot.py"
+T="$HERE/build/edcd/bootcamp"
+rm -rf "$T"; mkdir -p "$T"
+( cd "$BC" && tar --exclude=./.git --exclude=./disc --exclude=./manuals -cf - . ) | ( cd "$T" && tar -xf - )
+BC_REV="$(git -C "$BC" log -1 --format=%h 2>/dev/null || echo '?')"
+python3 - "$T/stack/subcpu/game_files.h" <<'EOF'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = re.sub(r'#define GAME_BRAM_NAME\s+"[^"]*"', '#define GAME_BRAM_NAME      "CANNONBALL_"', s)
+# OUTRUN.PAK (2.5 MB) in the resident slot at 0x080000 runs past 0x200000, where the level slot would start: OutRun
+# loads no level files, so the level slot goes to slot 30 (0x3C0000) and the resident one may run up to it
+s = re.sub(r'#define GAME_DATA_SLOT\s+\d+[^\n]*', '#define GAME_DATA_SLOT      30          /* OutRun CD32X: unused (0x3C0000) - OUTRUN.PAK runs past 0x200000 */', s)
+s = re.sub(r'static const char \*const game_data_files\[\] = \{.*?\};',
+           'static const char *const game_data_files[] = {\n    "OUTRUN.PAK",                       /* OutRun CD32X: file 200 -> cart 0x080000 */\n};', s, flags=re.S)
+open(p, 'w').write(s)
+EOF
+grep -q '"OUTRUN.PAK"' "$T/stack/subcpu/game_files.h" && grep -q 'GAME_DATA_SLOT      30' "$T/stack/subcpu/game_files.h" \
+  || { echo "*** game_files.h was not set"; exit 1; }
+G="$T/outrun"
+mkdir -p "$G/cd"
+cp "$HERE/port/32x/Cannonball.32x" "$G/outrun.rom"
+cp "$HERE/OUTRUN.PAK" "$G/cd/OUTRUN.PAK"
+python3 -c "from PIL import Image; Image.open('$HERE/splash.jpg').convert('RGB').save('$G/splash.png')"
+printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
+
+echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"
+( cd "$T" && GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
+  || { tail -30 "$HERE/build/edcd/bootcamp_build.log"; echo "*** the BootCamp build stopped"; exit 1; }
+mkdir -p "$HERE/disc"
+cp "$T/disc/$NAME.cue" "$T/disc/$NAME.bin" "$HERE/disc/"
+
+echo "==> 5. EDCD_$NAME.32X: packed with OUTRUN.PAK ($MB MB)"
+python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB"
+python3 "$BC/tools/check_boot.py" > /dev/null || { echo "*** the BootCamp's stack changed during the build"; exit 1; }
+( cd "$HERE/disc" && md5sum "$NAME.cue" "$NAME.bin" "EDCD_$NAME.32X" ) | tee "$HERE/disc/$NAME.md5"
+echo "    (BootCamp $BC_REV; the program $(md5sum < "$HERE/port/32x/Cannonball.32x" | cut -c1-8))"
+echo "==> done: disc/$NAME.cue (burn it) and disc/EDCD_$NAME.32X (to the SD card)."
+echo "    Debug core: fpga/ordbg/quartus/build_ordbg.bat -> disc/mega-pro.rbf, beside the launcher (or USB: fpga/ordbg/usb/or_usb.bat)."

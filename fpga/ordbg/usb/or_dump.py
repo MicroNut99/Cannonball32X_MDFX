@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""or_dump.py <or_*.bin> - what OutRun CD32X's debug core recorded, read over USB (or_usb.bat; edlink memrd
+--addr 0x1830000 --len 0x1000). The layout is fpga/ordbg/rtl/ordbg_core.sv's (the same as the window at cart
+0x3E0000 the game reads): registers at 0x000, the post ring at 0x400, the trail at 0x800, 16-bit words high
+byte first. Prints every register, the values the game set, the posts oldest first, and the trail newest first.
+"""
+import struct, sys
+
+VALUES = ['FPS', 'LOGIC 0.1ms', 'DRAW 0.1ms', 'PR', 'BG', 'TL', 'RD', 'SP', 'TX', 'CP', 'WAIT', 'BANDS',
+          'FLAGS', 'COLOURS', 'PAD', 'STATE']
+CODES = {0x4B00: 'main() reached', 0x4B01: 'constructors done, the pack next', 0x4B02: 'the pack in the cart',
+         0x4B03: 'engine initialised', 0x4B10: 'the game loop running', 0x4B21: 'the pack from the SD card, CRC right',
+         0x4B2A: 'no ORPK mark: not a packed launcher (the pack from the CD)', 0x4B2B: 'the mark is bad',
+         0x4B2C: 'no OUTR header at 0x080000', 0x4B2D: "the SD card's copy has a bad CRC (the pack from the CD)",
+         0x4BE1: 'OUTRUN.PAK not on the disc', 0x4BE2: 'a bad chunk', 0x4BE3: 'the pack header is wrong',
+         0x4BE4: 'the Sub-CPU did not answer'}
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    d = open(sys.argv[1], 'rb').read()
+    if len(d) < 0xC00:
+        sys.exit('%s: %d bytes, want 4096 (memrd --len 0x1000)' % (sys.argv[1], len(d)))
+    w = lambda o: struct.unpack('>H', d[o:o + 2])[0]
+    r = lambda n: w(2 * n)
+    r32 = lambda n: r(n) << 16 | r(n + 1)
+    if r(0) != 0x4F52 or r(1) != 0x4442:
+        print('*** no ORDB ID (%04X %04X): not the OutRun debug core, or the core is not loaded' % (r(0), r(1)))
+        return
+    st = r(3)
+    print('ORDB version %d   status %04X: %s%s%s%s   key step %d' % (r(2), st, 'ON' if st & 1 else 'OFF (no key yet)',
+          ' FROZEN' if st & 2 else '', ' STALLED' if st & 4 else '', ' framed' if st & 8 else '', st >> 8 & 3))
+    ms = r32(4)
+    print('uptime            %d.%03d s   since the key %d ms   resets: menu %d console %d' % (ms // 1000, ms % 1000, r(41), r(18) >> 8, r(18) & 0xFF))
+    print('banks (windows 0-7) ' + ' '.join('%02X' % r(8 + i) for i in range(8)) + '   W %d   CTRL0 %04X   mapper writes %d' % (r(19) & 1, r(16), r(17)))
+    print('console reads     %d   writes %d (last %06X = %04X)   reads of the window %d' % (r32(6), r32(20), (r(22) & 0xFF) << 16 | r(23), r(24), r(25)))
+    print('reads per window  ' + '  '.join('%d:%d' % (i, r(48 + i)) for i in range(8)) + '   (16-bit, wrapping)')
+    print('longest gap between accesses: %d clocks (%.1f us)   since the last access: %d ms' % (r32(39), r32(39) / 50.0, r(32)))
+    fr = r32(26)
+    ms20 = lambda u: u * 0.02
+    print('frames marked     %d   last %.2f ms  min %.2f  max %.2f   since the last %d ms' % (fr, ms20(r(28)), ms20(r(29)) if r(29) != 0xFFFF else 0, ms20(r(30)), r(31)))
+    print('stalls (no frame for 2 s) %d   the longest %d ms' % (r(33), r(34)))
+    print('values: ' + '  '.join('%s=%d' % (VALUES[i], r(64 + i)) for i in range(16)))
+    n, pi = r(35), r(37)
+    print('\nposts: %d in all, the last %04X%s; the ring, oldest first (code, frame, time):' % (n, r(36), ' (' + CODES[r(36)] + ')' if r(36) in CODES else ''))
+    for k in range(min(n, 32)):
+        slot = (pi - min(n, 32) + k) & 31
+        o = 0x400 + 8 * slot
+        code, frame, t = w(o), w(o + 2), w(o + 4) << 16 | w(o + 6)
+        print('  %04X  frame %5d  %8.3f s  %s' % (code, frame, t / 1000.0, CODES.get(code, '')))
+    ti = r(38)
+    print('\ntrail: the last cart accesses outside the window, newest first (R/W, window, address in the EverDrive\'s 16 MB, clock):')
+    prev = None
+    for k in range(128):
+        o = 0x800 + 8 * ((ti - 1 - k) & 127)
+        w0, w1, t = w(o), w(o + 2), w(o + 4) << 16 | w(o + 6)
+        if w0 == 0 and w1 == 0 and t == 0: break
+        dt = '' if prev is None else '  -%d clk' % ((prev - t) & 0xFFFFFFFF)
+        print('  %s w%d %06X  t=%08X%s' % ('W' if w0 & 0x8000 else 'R', w0 >> 8 & 7, (w0 & 0xFF) << 16 | w1, t, dt))
+        prev = t
+
+if __name__ == '__main__':
+    main()

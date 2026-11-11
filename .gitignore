@@ -31,3 +31,7 @@ port/32x/src-md/*.bin
 port/32x/src-md/*.elf
 port/32x/src-md/output.map
 port/32x/temp.bin
+# EDCD-1: the disc, the packed launcher (OUTRUN.PAK inside: game data), the core, the build copy
+disc/
+build/
+port/32x/edcd_build.log

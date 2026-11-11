@@ -24,6 +24,14 @@ INCPATH = -I. -I$(TOP)/port/include -I$(SRC) -I$(ROOTDIR)/sh-elf/include -I$(ROO
 SHCCFLAGS = -D__32X__ -DCD32X -m2 -mb -O2 -g -c -include stddef.h -std=gnu++11 \
             -fno-rtti -fno-exceptions -fno-threadsafe-statics -fno-use-cxa-atexit \
             -fomit-frame-pointer -frandom-seed=0 -w
+# EDCD-1: the Mega EverDrive PRO build (edcd/build_edcd.sh): CB_EDCD=1 the packed launcher's pack, CB_ORDBG=1 the
+# debug core (fpga/ordbg). Unset, the program is the same as before.
+ifdef CB_EDCD
+SHCCFLAGS += -DCB_EDCD=$(CB_EDCD)
+endif
+ifdef CB_ORDBG
+SHCCFLAGS += -DCB_ORDBG=$(CB_ORDBG)
+endif
 SHLDFLAGS = -T $(ROOTDIR)/ldscripts/mars.ld -Wl,-Map=$(BUILD)/output.map -nostdlib
 SHASFLAGS = --big
 LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
@@ -57,6 +65,9 @@ $(TARGET).elf: $(OBJS)
 
 $(BUILD)/crt0.o: crt0.s
 	$(SHAS) $(SHASFLAGS) -o $@ $<
+
+$(BUILD)/main_32x.o: main_32x.cpp ordbg.h
+	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
 
 $(BUILD)/%.o: %.cpp
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<

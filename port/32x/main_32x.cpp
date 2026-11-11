@@ -29,6 +29,27 @@
 #include "render_cd32x.hpp"
 #include "globals.hpp"
 
+/* EDCD-1 (11 Nov 2026): the Mega EverDrive PRO build (edcd/build_edcd.sh), both switches off by default -
+   off, this file builds the same program as before, byte for byte.
+   CB_EDCD=1   the launcher is packed (tools/or_sdpack.py): OUTRUN.PAK comes with it from the SD card and is
+               checked in the cart (its CRC) instead of being read from the CD; if it is not there, it is read
+               from the CD with both SH2s off the cart during each copy (RV = 1 on the EverDrive gives an SH2
+               cart read garbage: the slave parks in SDRAM, the master waits in SDRAM, as OpenLara CD32X EDCD).
+   CB_ORDBG=1  the debug core (fpga/ordbg/, mega-pro.rbf beside the launcher): the boot screens say what it
+               answered, every state code is posted to it, every picture marked, the timings set into its
+               values; X on a 6-button pad shows its panel over the game. Without the core it shows NONE. */
+#ifndef CB_EDCD
+#define CB_EDCD  0
+#endif
+#ifndef CB_ORDBG
+#define CB_ORDBG 0
+#endif
+#if CB_ORDBG
+#include "ordbg.h"
+#include "main.hpp"                       /* cannonball::state */
+bool g_ordbg = false;
+#endif
+
 #define CD_CMD_OPEN_FILE      38
 #define CD_CMD_CHUNK_TO_CART  46
 #define CD_CMD_GET_PAD        48
@@ -37,7 +58,11 @@
 #define CD_PACK_CART          0x02080000    /* cart offset 0x080000 as the SH2 sees it */
 #define CD_COMM8_32           (*(volatile uint32_t *)0x20004028)
 #define CD_COMM12_16          (*(volatile uint16_t *)0x2000402C)
+#if CB_ORDBG
+#define CD_STATE(code)        do { uint16_t c_ = (uint16_t)(code); CD_COMM12_16 = c_; ordbg_post(c_); } while (0)
+#else
 #define CD_STATE(code)        (CD_COMM12_16 = (uint16_t)(code))
+#endif
 #define MARS_CMD_CACHE        0x7A5B        /* slave: clear your cache */
 #define MARS_CMD_DRAW         0x4452        /* slave: draw the odd bands of this picture (M3) */
 #define BAND                  16            /* lines per drawing band */
@@ -48,6 +73,11 @@
 #define SH2_WDT_VCR           (*(volatile unsigned short *)0xFFFFFEE4)
 
 #define FAST __attribute__((section(".data.fast"), noinline))   /* runs from SDRAM */
+#if CB_EDCD
+#define MARS_CMD_PARK         0x7A60        /* master -> slave: wait in SDRAM (OpenLara CD32X EDCD's numbers) */
+#define MARS_CMD_PARK_ACK     0x7A61        /* slave -> master: parked; stays while COMM4 holds this */
+#define PACK_MARK             0x2207FFE0u   /* tools/or_sdpack.py: "ORPK", length, CRC-32, ~CRC-32 */
+#endif
 #define FRAME_WIDTH           320
 #define FRAME_HEIGHT          224
 
@@ -66,6 +96,25 @@ extern "C" void sec_dma1_handler()
 }
 
 FAST static void slave_bands();
+#if CB_EDCD
+/* runs from SDRAM with interrupts masked: spin while (*reg == value) == whileEqual (bounded); ack != 0 is
+   written first. OpenLara CD32X EDCD's csSpin (engine/openlara-edsave.patch), the same timings. */
+FAST static void sdram_spin(volatile unsigned short* reg, uint16_t value, int whileEqual, uint16_t ack)
+{
+    uint32_t sr, masked;
+    __asm__ volatile ("stc sr,%0" : "=r"(sr));
+    masked = sr | 0xF0u;
+    __asm__ volatile ("ldc %0,sr" : : "r"(masked));
+    if (ack) *reg = ack;
+    for (int32_t n = 0; n < 4000000; n++)
+    {
+        if (((*reg == value) ? 1 : 0) != whileEqual) break;
+        for (volatile int32_t k = 0; k < 64; k++) {}
+    }
+    __asm__ volatile ("ldc %0,sr" : : "r"(sr));
+}
+static void park_here() { sdram_spin(&MARS_SYS_COMM4, MARS_CMD_PARK_ACK, 1, MARS_CMD_PARK_ACK); }
+#endif
 
 extern "C" void secondary()
 {
@@ -73,6 +122,9 @@ extern "C" void secondary()
     {
         int cmd;
         while ((cmd = MARS_SYS_COMM4) == 0) {}
+#if CB_EDCD
+        if (cmd == MARS_CMD_PARK) { park_here(); continue; }   /* the master clears COMM4, not this loop */
+#endif
         if (cmd == MARS_CMD_CACHE)
         {
             CacheClear();                   /* two statements (32x.h macro) */
@@ -95,6 +147,23 @@ static void cdCmd(uint16_t cmd)
     for (int n = 0; n < 2000000 && MARS_SYS_COMM0 != 0; n++)
         cdPause();
 }
+#if CB_EDCD
+static void cdCmdRV(uint16_t cmd)           /* a command whose 68000 side copies into the cart with RV = 1 */
+{
+    MARS_SYS_COMM0 = cmd;
+    sdram_spin(&MARS_SYS_COMM0, 0, 0, 0);   /* from SDRAM until COMM0 == 0 */
+}
+static bool parkSlave()                     /* the slave into SDRAM (it is idle in secondary()) */
+{
+    int32_t n;
+    for (n = 0; n < 2000000 && MARS_SYS_COMM4 != 0; n++) cdPause();
+    if (MARS_SYS_COMM4 != 0) return false;
+    MARS_SYS_COMM4 = MARS_CMD_PARK;
+    for (n = 0; n < 2000000 && MARS_SYS_COMM4 != MARS_CMD_PARK_ACK; n++) cdPause();
+    if (MARS_SYS_COMM4 != MARS_CMD_PARK_ACK) { MARS_SYS_COMM4 = 0; return false; }
+    return true;
+}
+#endif
 
 // --------------------------------------------------------------------- screen (256 colours)
 enum { C_BLACK, C_WHITE, C_GREEN, C_RED, C_YELLOW, C_GREY, C_BLUE };
@@ -198,7 +267,13 @@ static int32_t cdLoadToCart(uint16_t file)
     {
         MARS_SYS_COMM2 = (uint16_t)(c | 0x8000);    /* no read-back (faster) */
         CD_COMM12_16 = 0;
+#if CB_EDCD
+        if (!parkSlave()) return -5;                /* each copy: the slave in SDRAM first (OpenLara: per copy) */
+        cdCmdRV(CD_CMD_CHUNK_TO_CART);              /* the copy runs with RV = 1: the master waits in SDRAM */
+        MARS_SYS_COMM4 = 0;                         /* the slave back to its loop */
+#else
         cdCmd(CD_CMD_CHUNK_TO_CART);
+#endif
         if (MARS_SYS_COMM0 != 0) return -4;
         if (CD_COMM12_16 != 0) bad++;
         CD_STATE(0x4E80 | (c & 0x7F));
@@ -323,6 +398,110 @@ static void overlay(int row, const char* s)                /* one line of 8x8 te
     }
 }
 
+#if CB_EDCD
+// --------------------------------------------------------------------- EDCD-1: the pack from the SD card
+static uint32_t gPackCrc = 0;               /* the CRC-32 computed over the pack in the cart */
+static int      gPackFrom = 0;              /* 1 the SD card (the packed launcher), 2 the CD */
+static uint32_t gCrcTab[256];
+
+/* > 0: OUTRUN.PAK is in the cart as tools/or_sdpack.py put it (its length); < 0: not (why) */
+static int32_t packInCart()
+{
+    const volatile uint32_t* m = (const volatile uint32_t*)PACK_MARK;
+    if (m[0] != 0x4F52504Bu) return -10;                     /* no "ORPK": not a packed launcher */
+    uint32_t len = m[1], want = m[2];
+    if (m[3] != ~want || len < 16 || len > 0x3E0000u - 0x080000u) return -11;
+    const volatile uint8_t* hdr = (const volatile uint8_t*)(CD_PACK_CART | 0x20000000);
+    if (hdr[0] != 'O' || hdr[1] != 'U' || hdr[2] != 'T' || hdr[3] != 'R') return -12;
+    for (uint32_t i = 0; i < 256; i++)
+    {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        gCrcTab[i] = c;
+    }
+    CacheClear();
+    const uint8_t* p = (const uint8_t*)CD_PACK_CART;         /* cached: lines of 16 bytes from the cart */
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < len; i++) c = gCrcTab[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    gPackCrc = ~c;
+    return gPackCrc == want ? (int32_t)len : -13;
+}
+#endif
+
+#if CB_ORDBG
+// --------------------------------------------------------------------- the debug core's panel (X)
+static void panelLine(int row, const char* s) { char b[41]; int i = 0; for (; s[i] && i < 40; i++) b[i] = s[i]; for (; i < 40; i++) b[i] = ' '; b[40] = 0; overlay(row, b); }
+static char* putMs20(char* p, uint32_t u20) { int32_t t = (int32_t)((u20 + 2) / 5); return putMs(p, t); }  /* 20 us -> ms.t */
+
+static void drawPanel(int fpsNow)
+{
+    char b[41], *p;
+    int r = 0;
+#if CB_EDCD
+    p = putStr(b, "PACK "); p = putStr(p, gPackFrom == 1 ? "SD CARD" : gPackFrom == 2 ? "CD" : "?");
+    p = putStr(p, " CRC "); p = putHex(p, gPackCrc, 8); p = putStr(p, " FPS"); p = putDec(p, fpsNow, 3); *p = 0;
+#else
+    p = putStr(b, "FPS"); p = putDec(p, fpsNow, 3); *p = 0;
+#endif
+    panelLine(r++, b);
+    if (!g_ordbg) { panelLine(r++, "FPGA CORE: NONE (NO ORDBG MEGA-PRO.RBF)"); return; }
+    uint16_t st = ordbg_reg(ORDBG_R_STATUS);
+    uint32_t ms = ordbg_reg32(ORDBG_R_MS_HI);
+    p = putStr(b, "ORDB V"); p = putDec(p, ordbg_reg(ORDBG_R_VERSION), 1);
+    p = putStr(p, (st & ORDBG_ST_STALL) ? " STALL" : (st & ORDBG_ST_FROZEN) ? " FROZEN" : " ON");
+    p = putStr(p, " UP "); p = putDec(p, (int32_t)(ms / 1000), 5); *p++ = '.'; p = putDec(p, (int32_t)(ms % 1000 / 100), 1);
+    p = putStr(p, "S RST "); p = putHex(p, ordbg_reg(ORDBG_R_RESETS), 4); *p = 0;
+    panelLine(r++, b);
+    p = putStr(b, "BANKS");
+    for (int i = 0; i < 8; i++) { *p++ = ' '; p = putHex(p, ordbg_reg(ORDBG_R_BANK0 + i), 2); }
+    p = putStr(p, " W"); p = putDec(p, ordbg_reg(ORDBG_R_WRON) & 1, 1); *p = 0;
+    panelLine(r++, b);
+    p = putStr(b, "CTRL0 "); p = putHex(p, ordbg_reg(ORDBG_R_CTRL0), 4);
+    p = putStr(p, " REGWR "); p = putDec(p, ordbg_reg(ORDBG_R_NREGS), 5);
+    p = putStr(p, " WIN RD "); p = putDec(p, ordbg_reg(ORDBG_R_NAREA), 5); *p = 0;
+    panelLine(r++, b);
+    p = putStr(b, "RD "); p = putHex(p, ordbg_reg32(ORDBG_R_RD_HI), 8);
+    p = putStr(p, " WR "); p = putHex(p, ordbg_reg32(ORDBG_R_WR_HI), 8);
+    p = putStr(p, " "); p = putHex(p, ordbg_reg32(ORDBG_R_LWA_HI) & 0xFFFFFF, 6); *p++ = '=';
+    p = putHex(p, ordbg_reg(ORDBG_R_LWD), 4); *p = 0;
+    panelLine(r++, b);
+    for (int h = 0; h < 2; h++)
+    {
+        p = putStr(b, "W");
+        for (int i = 4 * h; i < 4 * h + 4; i++) { *p++ = ' '; p = putDec(p, i, 1); *p++ = ':'; p = putHex(p, ordbg_reg(ORDBG_R_WIN0 + i), 4); }
+        *p = 0; panelLine(r++, b);
+    }
+    p = putStr(b, "FR "); p = putDec(p, (int32_t)ordbg_reg32(ORDBG_R_FR_HI), 6);
+    p = putStr(p, " "); p = putMs20(p, ordbg_reg(ORDBG_R_F_LAST));
+    p = putStr(p, " MIN"); p = putMs20(p, ordbg_reg(ORDBG_R_F_MIN));
+    p = putStr(p, " MAX"); p = putMs20(p, ordbg_reg(ORDBG_R_F_MAX)); *p = 0;
+    panelLine(r++, b);
+    p = putStr(b, "STALLS "); p = putDec(p, ordbg_reg(ORDBG_R_STALLS), 3);
+    p = putStr(p, " MAX "); p = putDec(p, ordbg_reg(ORDBG_R_STALL_MAX), 5);
+    p = putStr(p, "MS GAP "); p = putHex(p, ordbg_reg32(ORDBG_R_GAP_HI), 8); *p = 0;
+    panelLine(r++, b);
+    int pi = ordbg_reg(ORDBG_R_POST_I), np = ordbg_reg(ORDBG_R_NPOSTS);
+    p = putStr(b, "POSTS "); p = putDec(p, np, 5); p = putStr(p, " LAST "); p = putHex(p, ordbg_reg(ORDBG_R_LAST_CODE), 4); *p = 0;
+    panelLine(r++, b);
+    for (int k = 0; k < 3; k++)                         /* the newest posts, two a line, with their time */
+    {
+        p = b;
+        for (int j = 0; j < 2; j++)
+        {
+            int slot = pi - 1 - (2 * k + j);
+            uint32_t t = ordbg_post_ms(slot);
+            p = putHex(p, ordbg_post_code(slot), 4); *p++ = '@'; p = putDec(p, (int32_t)(t / 1000), 5); *p++ = '.';
+            p = putDec(p, (int32_t)(t % 1000), 3); p = putStr(p, j ? "" : "S  ");
+        }
+        *p = 0; panelLine(r++, b);
+    }
+    int ti = ordbg_reg(ORDBG_R_TRAIL_I);
+    p = putStr(b, "TRAIL");
+    for (int k = 0; k < 4; k++) { bool wr; uint32_t a = ordbg_trail_addr(ti - 1 - k, &wr); *p++ = ' '; *p++ = wr ? 'W' : 'R'; p = putHex(p, a, 6); }
+    *p = 0; panelLine(r++, b);
+}
+#endif
+
 // --------------------------------------------------------------------- main
 extern "C" long __CTOR_LIST__[];        /* mars.ld: count, then the constructors, then 0 */
 
@@ -348,6 +527,9 @@ int main()
     SH2_WDT_WTCSR_TCNT = 0xA53E;
 
     MARS_SYS_COMM4 = 0;
+#if CB_ORDBG
+    ordbg_init();                                           /* the debug core's key; then every code is posted */
+#endif
     MARS_SYS_COMM2 = CB_DIAG_TEXT;                          /* Genesis text: on while troubleshooting */
     cdCmd(CD_CMD_TEXT_ONOFF);
     CD_STATE(0x4B00);                                       /* engine main() reached */
@@ -356,8 +538,30 @@ int main()
         ((void (*)())__CTOR_LIST__[i])();                   /* crt0.s does not call them          */
 
     CD_STATE(0x4B01);                                       /* constructors done, load starts */
+#if CB_EDCD
+    {
+        char l2[40], *q = putStr(l2, "FPGA CORE: ");
+#if CB_ORDBG
+        q = putStr(q, g_ordbg ? "ORDBG ANSWERED" : "NONE");
+#else
+        q = putStr(q, "NOT USED");
+#endif
+        *q = 0;
+        screenAll("CHECKING OUTRUN.PAK FROM THE SD CARD", l2, C_BLUE);
+    }
+    int32_t len = packInCart();
+    if (len > 0) { gPackFrom = 1; CD_STATE(0x4B21); }       /* 4B21: the pack from the SD card, CRC right */
+    else
+    {
+        CD_STATE((uint16_t)(0x4B2A - 10 - len));            /* 4B2A no mark, 4B2B bad mark, 4B2C no header, 4B2D CRC */
+        screenAll("LOADING OUTRUN.PAK FROM THE CD", len == -13 ? "(THE SD CARD'S COPY HAS A BAD CRC)" : 0, C_BLUE);
+        len = cdLoadToCart(CD_FILE_OUTRUN);
+        gPackFrom = 2;
+    }
+#else
     screenAll("LOADING OUTRUN.PAK", 0, C_BLUE);
     int32_t len = cdLoadToCart(CD_FILE_OUTRUN);
+#endif
     if (len < 0)
     {
         CD_STATE(len == -1 ? 0x4BE1 : len == -2 ? 0x4BE2 : 0x4BE4);   /* not on disc / bad chunk / no answer */
@@ -396,6 +600,9 @@ int main()
 
     uint16_t pad = 0, padOld = 0;
     bool showStatus = true;
+#if CB_ORDBG
+    bool showPanel = false;                 /* X on a 6-button pad: the debug core's panel */
+#endif
 
     while (1)
     {
@@ -410,6 +617,9 @@ int main()
             pad = MARS_SYS_COMM8;
             if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
             if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z)) showStatus = !showStatus;
+#if CB_ORDBG
+            if ((pad & SEGA_CTRL_X) && !(padOld & SEGA_CTRL_X)) showPanel = !showPanel;
+#endif
             if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && !slaveFailed)
             {
                 useSlave = !useSlave;
@@ -472,6 +682,20 @@ int main()
             masterBands = 0;
             prepSum = waitSum = 0;
             tickSum = drawSum = tickN = drawN = 0;
+#if CB_ORDBG
+            if (g_ordbg)                    /* once a second: the timings into the core's values (USB reads them) */
+            {
+                ordbg_val(ORDBG_V_FPS, (uint16_t)fps);
+                ordbg_val(ORDBG_V_LOGIC, (uint16_t)tickShow);
+                ordbg_val(ORDBG_V_DRAW, (uint16_t)drawShow);
+                for (int i = 0; i < 7; i++) ordbg_val(ORDBG_V_PR + i, (uint16_t)stageShow[i]);
+                ordbg_val(ORDBG_V_WAIT, (uint16_t)waitShow);
+                ordbg_val(ORDBG_V_BANDS, (uint16_t)bandsShow);
+                ordbg_val(ORDBG_V_FLAGS, (uint16_t)((useSlave ? 1 : 0) | (slaveFailed ? 2 : 0) | (CB_EDCD ? 0x100 : 0)));
+                ordbg_val(ORDBG_V_PAD, pad);
+                ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);
+            }
+#endif
         }
         if (showStatus)
         {
@@ -495,11 +719,17 @@ int main()
             *p = 0;
             overlay(26, b);
         }
+#if CB_ORDBG
+        if (showPanel) drawPanel(fps);
+#endif
 
         pageFlip();                     /* swaps at the next vertical blank */
         pageWait();                     /* ...which has begun now */
         palette_to_cram();              /* still in the blank: the new frame's colours */
         pictures++;
+#if CB_ORDBG
+        ordbg_frame();                  /* the core times the pictures and watches for a stall */
+#endif
     }
     return 0;
 }

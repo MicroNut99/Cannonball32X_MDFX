@@ -14,6 +14,12 @@ M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode dri
 30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
 33.3 ms).
 
+## The Mega EverDrive PRO build (EDCD-1, 11 Nov 2026)
+`bash edcd/build_edcd.sh` makes a disc and a **packed 14 MB launcher** (`EDCD_<NAME>.32X`, OUTRUN.PAK inside it):
+see [edcd/README.md](edcd/README.md). The **debug core** for the EverDrive's FPGA (a recorder beside krikzz's SSF
+mapper: the game's codes, frame times, banks, the cart bus; on the screen with X and over USB) is in
+[fpga/ordbg/](fpga/ordbg/README.md). ares only so far.
+
 ## Build and test
 Needs the same toolchain as OpenLara CD32X (`/opt/toolchains/sega`, or `GENDEV`), Python 3 with PIL.
 
