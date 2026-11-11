@@ -36,3 +36,5 @@ disc/
 build/
 port/32x/edcd_build.log
 music/
+fx_host
+build_fx_host/

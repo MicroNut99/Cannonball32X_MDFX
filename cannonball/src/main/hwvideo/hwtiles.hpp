@@ -9,6 +9,7 @@ class hwtiles
 public:
 #ifdef CD32X
     friend class Cd32xRender;   // CD32X: the band renderer (port/render_cd32x.cpp)
+    friend struct OrfxAccess;   // CD32X: the FPGA renderer's sender (port/orfx/orfx_send.cpp)
 #endif
     enum
     {

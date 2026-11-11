@@ -1,0 +1,162 @@
+/* fx_host.cpp - the PC bench of OutRun CD32X's FPGA renderer (fpga/orfx): the game runs from OUTRUN.PAK with
+   a scripted pad (as port/host_main.cpp); every frame the sender (orfx_send.cpp) makes the stream, the C model
+   (orfx.c) draws from it, and its 13-bit pixels are compared with Cannonball's own renderer (video.cpp's
+   prepare_frame, drawn into a cleared buffer). Also: the words sent and the core's clocks (orfx_cycles).
+
+       port/orfx/build_fx_host.sh && ./fx_host OUTRUN.PAK [frames] [folder: pictures + the stream]  */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cb_core.hpp"
+#include "video.hpp"
+#include "globals.hpp"
+#include "frontend/config.hpp"
+#include "engine/outrun.hpp"
+#include "engine/oroad.hpp"
+#include "hwvideo/hwtiles.hpp"
+#include "hwvideo/hwsprites.hpp"
+#include "hwvideo/hwroad.hpp"
+#include "orfx_send.hpp"
+#include "../../fpga/orfx/model/orfx.h"
+
+static orfx_t fx;
+static uint16_t ref[ORFX_W * ORFX_H], got[ORFX_W * ORFX_H];
+static FILE* stream_file;
+static uint32_t nwords;
+
+static uint32_t sec(const uint8_t* pack, int s, uint32_t* len)
+{
+    const uint8_t* h = pack + 12 + s * 8;
+    *len = (uint32_t)(h[4] << 24 | h[5] << 16 | h[6] << 8 | h[7]);
+    return (uint32_t)(h[0] << 24 | h[1] << 16 | h[2] << 8 | h[3]);
+}
+static void swap32(uint8_t* pack, int s)
+{
+    uint32_t len, off = sec(pack, s, &len);
+    for (uint32_t i = 0; i < len; i += 4)
+    {
+        uint8_t* q = pack + off + i, t;
+        t = q[0]; q[0] = q[3]; q[3] = t; t = q[1]; q[1] = q[2]; q[2] = t;
+    }
+}
+
+static void put(uint16_t w)
+{
+    nwords++;
+    if (stream_file) { uint8_t b[2] = { (uint8_t)(w >> 8), (uint8_t)w }; fwrite(b, 1, 2, stream_file); }
+    if ((w & 0xf000) == ORFX_OP_GO && !fx.data_left && fx.sel_m >= -1) { orfx_draw(&fx, w & 1, got); fx.frames--; }
+    orfx_word(&fx, w);
+}
+
+static void reference()
+{
+    memset(ref, 0, sizeof(ref));
+    video.pixels = ref;
+    if (!video.enabled) return;
+    video.tile_layer->update_tile_values();
+    (hwroad.*hwroad.render_background)(ref);
+    video.tile_layer->render_tile_layer(ref, 1, 0);
+    video.tile_layer->render_tile_layer(ref, 0, 0);
+    if (!config.engine.fix_bugs || oroad.horizon_base != ORoad::HORIZON_OFF)
+        (hwroad.*hwroad.render_foreground)(ref);
+    video.sprite_layer->render(8);
+    video.tile_layer->render_text_layer(ref, 1);
+}
+
+static void ppm(const char* dir, int n, const uint8_t* pic, const uint16_t* pal)
+{
+    char name[256];
+    snprintf(name, sizeof(name), "%s/fx%05d.ppm", dir, n);
+    FILE* f = fopen(name, "wb");
+    fprintf(f, "P6 %d %d 255\n", ORFX_W, ORFX_H);
+    for (int i = 0; i < ORFX_W * ORFX_H; i++)
+    {
+        uint16_t c = pal[pic[i]];
+        uint8_t rgb[3] = { (uint8_t)((c & 31) << 3), (uint8_t)(((c >> 5) & 31) << 3), (uint8_t)(((c >> 10) & 31) << 3) };
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) { printf("usage: fx_host OUTRUN.PAK [frames] [folder]\n"); return 1; }
+    FILE* f = fopen(argv[1], "rb");
+    if (!f) { printf("can't open %s\n", argv[1]); return 1; }
+    fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t* pack = (uint8_t*)malloc(len);
+    if (fread(pack, 1, len, f) != (size_t)len) return 1;
+    fclose(f);
+    int frames = argc > 2 ? atoi(argv[2]) : 30 * 120;
+    const char* dir = argc > 3 ? argv[3] : 0;
+
+    /* the core's graphics: big-endian, as the packer puts them in banks 16+ */
+    uint32_t sl, tl, rl;
+    uint32_t so = sec(pack, PACK_SPRITES, &sl), to = sec(pack, PACK_TILES, &tl), ro = sec(pack, PACK_ROADS, &rl);
+    uint8_t* gs = (uint8_t*)malloc(sl); memcpy(gs, pack + so, sl);
+    uint8_t* gt = (uint8_t*)malloc(tl); memcpy(gt, pack + to, tl);
+    uint8_t* gr = (uint8_t*)malloc(0x10000); orfx_road_pack(pack + ro, gr);
+    orfx_init(&fx, gs, gt, gr);
+    if (dir)
+    {
+        char name[256]; snprintf(name, sizeof(name), "%s/stream.bin", dir);
+        stream_file = fopen(name, "wb");
+        snprintf(name, sizeof(name), "%s/gfx_sprites.bin", dir); FILE* g = fopen(name, "wb"); fwrite(gs, 1, sl, g); fclose(g);
+        snprintf(name, sizeof(name), "%s/gfx_tiles.bin", dir);   g = fopen(name, "wb"); fwrite(gt, 1, tl, g); fclose(g);
+        snprintf(name, sizeof(name), "%s/gfx_road.bin", dir);    g = fopen(name, "wb"); fwrite(gr, 1, 0x10000, g); fclose(g);
+    }
+
+    swap32(pack, PACK_TILES);
+    swap32(pack, PACK_SPRITES);
+    {
+        uint32_t l, o = sec(pack, PACK_ROADRUNS, &l);
+        for (uint32_t i = 0; i < l; i += 2) { uint8_t t = pack[o + i]; pack[o + i] = pack[o + i + 1]; pack[o + i + 1] = t; }
+    }
+    if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
+    orfx_mark_all();
+
+    uint32_t worst_cyc = 0, sum_cyc = 0, worst_words = 0, sum_words = 0, bad_frames = 0, worst_slots = 0, ovf = 0;
+    int worst_cyc_frame = 0, worst_words_frame = 0;
+    for (int i = 0; i < frames; i++)
+    {
+        uint16_t pad = 0;
+        int t = i - 30 * 40;
+        if (t >= 0 && t < 10)       pad = 0x0080;
+        if (t > 30 * 3 && t < 30 * 5 && (t & 8)) pad = 0x0080;
+        if (t > 30 * 8)             pad = 0x0010;
+        if (t > 30 * 12 && ((t / 30) % 6) == 0) pad |= 0x0004;
+        cb_tick(pad);
+
+        nwords = 0;
+        orfx_send_frame(put, i & 1);
+        reference();
+        int diffs = 0, first = -1;
+        for (int p = 0; p < ORFX_W * ORFX_H; p++)
+            if ((ref[p] & 0x1fff) != got[p]) { if (first < 0) first = p; diffs++; }
+        if (diffs)
+        {
+            bad_frames++;
+            if (bad_frames <= 10)
+                printf("frame %5d: %d pixels differ, first at x %d y %d: Cannonball %04x, the model %04x\n",
+                       i, diffs, first % ORFX_W, first / ORFX_W, ref[first], got[first]);
+        }
+        uint32_t cyc = orfx_cycles(&fx);
+        sum_cyc += cyc; if (cyc > worst_cyc) { worst_cyc = cyc; worst_cyc_frame = i; }
+        sum_words += nwords; if (nwords > worst_words && i > 0) { worst_words = nwords; worst_words_frame = i; }
+        int b = i & 1;
+        if ((uint32_t)fx.slots[b] > worst_slots) worst_slots = (uint32_t)fx.slots[b];
+        ovf += (uint32_t)fx.overflow[b];
+        if (dir && i % 60 == 0) ppm(dir, i, fx.pic[b], fx.slotpal[b]);
+        if (i % 150 == 0)
+            printf("frame %5d state %2d  words %5u (tile %u text %u pal %u spr %u road %u)  core %.1f ms  slots %d\n",
+                   i, outrun.game_state, nwords, orfx_stats.tile, orfx_stats.text, orfx_stats.pal, orfx_stats.spr,
+                   orfx_stats.road, cyc / 50000.0, fx.slots[b]);
+    }
+    printf("\n%d frames: %u differ from Cannonball\n", frames, bad_frames);
+    printf("the core's time (estimate, 50 MHz): average %.1f ms, worst %.1f ms (frame %d)\n",
+           sum_cyc / 50000.0 / frames, worst_cyc / 50000.0, worst_cyc_frame);
+    printf("words sent a frame: average %u, worst %u (frame %d, not the first)\n", sum_words / frames, worst_words, worst_words_frame);
+    printf("palette slots: worst %u of 253, colours without a slot %u\n", worst_slots, ovf);
+    if (stream_file) fclose(stream_file);
+    return bad_frames ? 2 : 0;
+}

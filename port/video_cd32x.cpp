@@ -10,6 +10,7 @@
 
     Based on video.cpp, Copyright Chris White.  See license.txt for more details.
 ***************************************************************************/
+#include <string.h>
 #include "video.hpp"
 #include "globals.hpp"
 #include "frontend/config.hpp"
@@ -17,6 +18,20 @@
 
 Video video;
 
+#ifdef CB_FX
+#include "orfx/orfx_send.hpp"                     /* CB_FX: the FPGA renderer needs to know what changed */
+#define FX_TILE(a) ORFX_MARK_TILE(a)
+#define FX_TEXT(a) ORFX_MARK_TEXT(a)
+#define FX_PAL(i)  ORFX_MARK_PAL(i)
+#define FX_ALL_TILE() memset(orfx_dirty_tile, 0xff, sizeof(orfx_dirty_tile))
+#define FX_ALL_TEXT() memset(orfx_dirty_text, 0xff, sizeof(orfx_dirty_text))
+#else
+#define FX_TILE(a)
+#define FX_TEXT(a)
+#define FX_PAL(i)
+#define FX_ALL_TILE()
+#define FX_ALL_TEXT()
+#endif
 uint16_t cd32x_palette[S16_PALETTE_ENTRIES];     // CD32X: 32X colours (BGR555)
 
 Video::Video(void)
@@ -89,17 +104,20 @@ bool Video::supports_vsync()
 
 void Video::clear_text_ram()
 {
+    FX_ALL_TEXT();
     for (uint32_t i = 0; i <= 0xFFF; i++)
         tile_layer->text_ram[i] = 0;
 }
 
 void Video::write_text8(uint32_t addr, const uint8_t data)
 {
+    FX_TEXT(addr);
     tile_layer->text_ram[addr & 0xFFF] = data;
 }
 
 void Video::write_text16(uint32_t* addr, const uint16_t data)
 {
+    FX_TEXT(*addr);
     tile_layer->text_ram[*addr & 0xFFF] = (data >> 8) & 0xFF;
     tile_layer->text_ram[(*addr+1) & 0xFFF] = data & 0xFF;
 
@@ -108,12 +126,14 @@ void Video::write_text16(uint32_t* addr, const uint16_t data)
 
 void Video::write_text16(uint32_t addr, const uint16_t data)
 {
+    FX_TEXT(addr);
     tile_layer->text_ram[addr & 0xFFF] = (data >> 8) & 0xFF;
     tile_layer->text_ram[(addr+1) & 0xFFF] = data & 0xFF;
 }
 
 void Video::write_text32(uint32_t* addr, const uint32_t data)
 {
+    FX_TEXT(*addr); FX_TEXT(*addr + 3);
     tile_layer->text_ram[*addr & 0xFFF] = (data >> 24) & 0xFF;
     tile_layer->text_ram[(*addr+1) & 0xFFF] = (data >> 16) & 0xFF;
     tile_layer->text_ram[(*addr+2) & 0xFFF] = (data >> 8) & 0xFF;
@@ -124,6 +144,7 @@ void Video::write_text32(uint32_t* addr, const uint32_t data)
 
 void Video::write_text32(uint32_t addr, const uint32_t data)
 {
+    FX_TEXT(addr); FX_TEXT(addr + 3);
     tile_layer->text_ram[addr & 0xFFF] = (data >> 24) & 0xFF;
     tile_layer->text_ram[(addr+1) & 0xFFF] = (data >> 16) & 0xFF;
     tile_layer->text_ram[(addr+2) & 0xFFF] = (data >> 8) & 0xFF;
@@ -141,17 +162,20 @@ uint8_t Video::read_text8(uint32_t addr)
 
 void Video::clear_tile_ram()
 {
+    FX_ALL_TILE();
     for (uint32_t i = 0; i <= 0xFFFF; i++)
         tile_layer->tile_ram[i] = 0;
 }
 
 void Video::write_tile8(uint32_t addr, const uint8_t data)
 {
+    FX_TILE(addr);
     tile_layer->tile_ram[addr & 0xFFFF] = data;
 } 
 
 void Video::write_tile16(uint32_t* addr, const uint16_t data)
 {
+    FX_TILE(*addr);
     tile_layer->tile_ram[*addr & 0xFFFF] = (data >> 8) & 0xFF;
     tile_layer->tile_ram[(*addr+1) & 0xFFFF] = data & 0xFF;
 
@@ -160,12 +184,14 @@ void Video::write_tile16(uint32_t* addr, const uint16_t data)
 
 void Video::write_tile16(uint32_t addr, const uint16_t data)
 {
+    FX_TILE(addr);
     tile_layer->tile_ram[addr & 0xFFFF] = (data >> 8) & 0xFF;
     tile_layer->tile_ram[(addr+1) & 0xFFFF] = data & 0xFF;
 }   
 
 void Video::write_tile32(uint32_t* addr, const uint32_t data)
 {
+    FX_TILE(*addr); FX_TILE(*addr + 3);
     tile_layer->tile_ram[*addr & 0xFFFF] = (data >> 24) & 0xFF;
     tile_layer->tile_ram[(*addr+1) & 0xFFFF] = (data >> 16) & 0xFF;
     tile_layer->tile_ram[(*addr+2) & 0xFFFF] = (data >> 8) & 0xFF;
@@ -176,6 +202,7 @@ void Video::write_tile32(uint32_t* addr, const uint32_t data)
 
 void Video::write_tile32(uint32_t addr, const uint32_t data)
 {
+    FX_TILE(addr); FX_TILE(addr + 3);
     tile_layer->tile_ram[addr & 0xFFFF] = (data >> 24) & 0xFF;
     tile_layer->tile_ram[(addr+1) & 0xFFFF] = (data >> 16) & 0xFF;
     tile_layer->tile_ram[(addr+2) & 0xFFFF] = (data >> 8) & 0xFF;
@@ -286,4 +313,5 @@ void Video::refresh_palette(uint32_t palAddr)
         b |= 1; // b bbbb
 
     cd32x_palette[palAddr >> 1] = (uint16_t)((b << 10) | (g << 5) | r);   // 32X: BGR555
+    FX_PAL(palAddr >> 1);
 }

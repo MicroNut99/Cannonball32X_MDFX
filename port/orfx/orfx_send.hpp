@@ -1,0 +1,20 @@
+/* orfx_send.hpp - the SH2's side of OutRun CD32X's renderer core (fpga/orfx): what changed in the video memories
+   since the last frame, as the core's command stream (fpga/orfx/model/orfx.h). The same code feeds the C model in
+   the PC build (port/host_main.cpp) and the cart's command window on the 32X (main_32x.cpp, CB_FX=1). */
+#ifndef ORFX_SEND_HPP
+#define ORFX_SEND_HPP
+#include <stdint.h>
+
+/* dirty marks: tile RAM and text RAM in blocks of 32 bytes, the palette in blocks of 16 colours */
+extern uint32_t orfx_dirty_tile[64], orfx_dirty_text[4], orfx_dirty_pal[8];
+#define ORFX_MARK_TILE(a) (orfx_dirty_tile[((a) & 0xffff) >> 10] |= 1u << ((((a) & 0xffff) >> 5) & 31))
+#define ORFX_MARK_TEXT(a) (orfx_dirty_text[((a) & 0xfff) >> 10] |= 1u << ((((a) & 0xfff) >> 5) & 31))
+#define ORFX_MARK_PAL(i)  (orfx_dirty_pal[((i) & 0xfff) >> 9] |= 1u << ((((i) & 0xfff) >> 4) & 31))
+void orfx_mark_all();
+
+struct OrfxStats { uint32_t words, tile, text, pal, spr, road; };
+extern OrfxStats orfx_stats;                       /* the last frame */
+
+/* the frame's stream, word by word, ending with GO into picture buffer `buf` */
+void orfx_send_frame(void (*put)(uint16_t), int buf);
+#endif
