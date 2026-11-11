@@ -8,12 +8,18 @@ import struct, sys
 
 VALUES = ['FPS', 'LOGIC 0.1ms', 'DRAW 0.1ms', 'PR', 'BG', 'TL', 'RD', 'SP', 'TX', 'CP', 'WAIT', 'BANDS',
           'FLAGS', 'COLOURS', 'PAD', 'STATE']
+# with the FPGA renderer (FLAGS bit 2): PR = the stream's time, BG = the wait for the core, TL = the wait for the
+# slave's copy (0.1 ms), RD = the words sent a frame
+VALUES_FX = ['FPS', 'LOGIC 0.1ms', 'FRAME 0.1ms', 'SEND 0.1ms', 'WAIT FPGA 0.1ms', 'WAIT COPY 0.1ms', 'WORDS', 'SP',
+             'TX', 'CP', 'WAIT', 'BANDS', 'FLAGS', 'COLOURS', 'PAD', 'STATE']
 CODES = {0x4B00: 'main() reached', 0x4B01: 'constructors done, the pack next', 0x4B02: 'the pack in the cart',
          0x4B03: 'engine initialised', 0x4B10: 'the game loop running', 0x4B21: 'the pack from the SD card, CRC right',
          0x4B2A: 'no ORPK mark: not a packed launcher (the pack from the CD)', 0x4B2B: 'the mark is bad',
          0x4B2C: 'no OUTR header at 0x080000', 0x4B2D: "the SD card's copy has a bad CRC (the pack from the CD)",
          0x4BE1: 'OUTRUN.PAK not on the disc', 0x4BE2: 'a bad chunk', 0x4BE3: 'the pack header is wrong',
          0x4BE4: 'the Sub-CPU did not answer', 0x4B30: 'no effects loaded (SFX01.BIN)',
+         0x4B60: 'the FPGA renderer draws (fpga/orfx)', 0x4B6F: 'no renderer core: the SH2s draw',
+         0x4B6E: 'the renderer stopped answering: the SH2s draw', 0x4B6D: 'the slave stopped copying',
          0x4B50: 'the options window open (START held)', 0x4B51: 'the options window closed'}
 SOUNDS = {0x00: 'FM_RESET (music off)', 0x80: 'RESET', 0x81: 'MUSIC Passing Breeze', 0x82: 'MUSIC Splash Wave',
           0x84: 'COIN_IN', 0x85: 'MUSIC Magical Sound Shower', 0x86: 'YM_CHECKPOINT', 0x8A: 'INIT_SLIP', 0x8B: 'STOP_SLIP',
@@ -49,7 +55,8 @@ def main():
     ms20 = lambda u: u * 0.02
     print('frames marked     %d   last %.2f ms  min %.2f  max %.2f   since the last %d ms' % (fr, ms20(r(28)), ms20(r(29)) if r(29) != 0xFFFF else 0, ms20(r(30)), r(31)))
     print('stalls (no frame for 2 s) %d   the longest %d ms' % (r(33), r(34)))
-    print('values: ' + '  '.join('%s=%d' % (VALUES[i], r(64 + i)) for i in range(16)))
+    names = VALUES_FX if r(64 + 12) & 4 else VALUES
+    print('values: ' + '  '.join('%s=%d' % (names[i], r(64 + i)) for i in range(16)))
     n, pi = r(35), r(37)
     print('\nposts: %d in all, the last %04X%s; the ring, oldest first (code, frame, time):' % (n, r(36), ' (' + CODES[r(36)] + ')' if r(36) in CODES else ''))
     for k in range(min(n, 32)):

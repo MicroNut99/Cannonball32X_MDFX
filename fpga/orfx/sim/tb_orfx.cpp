@@ -1,0 +1,210 @@
+// tb_orfx.cpp - Verilator bench of orfx_core.sv against the C model (fpga/orfx/model/orfx.c).
+//
+// The stream the PC bench recorded (port/orfx/fx_host OUTRUN.PAK <frames> <folder>: stream.bin and the three
+// graphics files) goes into the core as the 32X sends it: console reads of the command window, back to back with
+// /OE held low (the 32X does that), each read CE/OE low CYC clocks. The same words go into the C model. After each
+// GO the bench waits for the core (status reads), then compares the picture and the 256 slot colours with the
+// model's: from the SRAM model directly, and every PIC_EVERY frames through the console's reads (SHOW, then the
+// 35,840 words and the colours read as the slave does, the data taken SAMPLE clocks into each read).
+// While the core draws, the console reads the shown picture now and then (the slave copying): the core must give
+// way and do its own access again.
+//
+// The memories: the SRAM answers at once (10 ns parts); the second PSRAM answers only after the address has been
+// steady 4 clocks with OE (70 ns parts; else garbage).
+//
+//   ./obj/Vorfx_core <folder> [frames] [sample clocks] [seed]
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <string>
+#include "Vorfx_core.h"
+#include "verilated.h"
+#include "Vorfx_core___024root.h"
+extern "C" {
+#include "../model/orfx.h"
+}
+
+static Vorfx_core* top;
+static uint64_t st_hist[64];
+static void prof() { }
+static uint64_t clocks;
+static std::vector<uint16_t> sram(1 << 18), psram(1 << 22);
+static uint32_t ps_addr_last = 0xffffffff, ps_steady = 0;
+static int SAMPLE = 3, CYC = 17;
+static uint32_t rng = 1;
+static uint32_t rnd() { rng = rng * 1103515245u + 12345u; return rng >> 8; }
+
+static uint32_t sram_word() { return (top->pic_rd ? top->pic_addr : top->s_addr) >> 1 & 0x3ffff; }
+
+// the memories, from the core's outputs (the wrapper's multiplexer as map_orfx.sv has it)
+static void mem_eval()
+{
+    top->sram_do = sram[sram_word()];
+    uint32_t pa = top->r_addr >> 1 & 0x3fffff;
+    top->rom1_do = (top->r_oe && ps_steady >= 4) ? psram[pa] : 0xDEAD;
+}
+
+static void tick()
+{
+    // the PSRAM's settle time: the address and OE steady
+    uint32_t pa = top->r_oe ? (top->r_addr >> 1) : 0xffffffff;
+    if (pa == ps_addr_last) ps_steady++; else { ps_steady = 0; ps_addr_last = pa; }
+    top->clk = 0; mem_eval(); top->eval();
+    mem_eval(); top->eval();
+    // the SRAM writes (WE from the core when the console is not on the SRAM)
+    if (!top->pic_rd && (top->s_we_lo || top->s_we_hi)) {
+        uint32_t w = top->s_addr >> 1 & 0x3ffff;
+        uint16_t old = sram[w], d = top->s_di;
+        sram[w] = (uint16_t)((top->s_we_hi ? d & 0xff00 : old & 0xff00) | (top->s_we_lo ? d & 0xff : old & 0xff));
+    }
+    top->clk = 1; mem_eval(); top->eval();
+    mem_eval(); top->eval();
+    clocks++;
+    if (top->rootp->orfx_core__DOT__rendering) st_hist[top->rootp->orfx_core__DOT__r_st & 63]++;
+}
+
+// a console read of cart address a (22 bits); hold: /OE stays low after it (back to back)
+static bool oe_low = false;
+static uint16_t con_read(uint32_t a, bool hold)
+{
+    top->addr = a; top->ce_lo_n = 0; top->oe_n = 0; oe_low = true;
+    uint16_t v = 0;
+    for (int c = 0; c < CYC; c++) {
+        if (c == SAMPLE) { mem_eval(); top->eval(); v = top->area_rd ? (top->pic_rd ? top->sram_do : top->q) : 0; }
+        tick();
+    }
+    if (!hold) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; tick(); tick(); }
+    return v;
+}
+static void con_idle(int n) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; for (int i = 0; i < n; i++) tick(); }
+
+static uint32_t toggle = 0;
+static void put(uint16_t w) { toggle ^= 0x20000; con_read(ORFX_CMD_BASE + toggle + ((uint32_t)w << 1), true); }
+
+static uint16_t status() { return con_read(ORFX_STATUS + 4, false); }
+
+static std::vector<uint8_t> load(const std::string& f)
+{
+    FILE* fp = fopen(f.c_str(), "rb");
+    if (!fp) { printf("can't open %s\n", f.c_str()); exit(1); }
+    fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
+    std::vector<uint8_t> d(n);
+    if (fread(d.data(), 1, n, fp) != (size_t)n) exit(1);
+    fclose(fp);
+    return d;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) { printf("usage: Vorfx_core <folder> [frames] [sample] [seed]\n"); return 1; }
+    std::string dir = argv[1];
+    int maxf = argc > 2 ? atoi(argv[2]) : 100;
+    if (argc > 3) SAMPLE = atoi(argv[3]);
+    if (argc > 4) rng = (uint32_t)atoi(argv[4]);
+    auto stream = load(dir + "/stream.bin");
+    auto gs = load(dir + "/gfx_sprites.bin"), gt = load(dir + "/gfx_tiles.bin"), gr = load(dir + "/gfx_road.bin");
+    auto put_ps = [](const std::vector<uint8_t>& d, uint32_t at) {
+        for (size_t i = 0; i + 1 < d.size(); i += 2) psram[(at + i) >> 1] = (uint16_t)(d[i] << 8 | d[i + 1]);
+    };
+    put_ps(gs, 0x000000); put_ps(gt, 0x100000); put_ps(gr, 0x140000);
+    for (auto& w : sram) w = (uint16_t)rnd();
+
+    static orfx_t m;
+    orfx_init(&m, gs.data(), gt.data(), gr.data());
+
+    top = new Vorfx_core;
+    top->banks = 0x0398A418ull | 0;     // banks 0-7: (computed below)
+    uint64_t b = 0; for (int i = 0; i < 8; i++) b |= (uint64_t)i << (5 * i);
+    top->banks = b;
+    top->ce_lo_n = 1; top->oe_n = 1; top->we_lo_n = 1; top->we_hi_n = 1; top->addr = 0;
+    top->rst = 1; for (int i = 0; i < 10; i++) tick(); top->rst = 0; tick();
+
+    // off: the picture area is not answered
+    if (con_read(ORFX_STATUS, false) != 0 || top->on) { printf("FAIL: answers before the key\n"); return 1; }
+    con_read(ORFX_KEY0 + 2 * 0x0F, false); con_read(0x123456, false); con_read(ORFX_KEY0 + 2 * 0x0F, false);
+    con_read(ORFX_KEY0 + 2 * 0x58, false); con_read(ORFX_KEY0 + 2 * 0xE1, false);
+    if (con_read(ORFX_STATUS, false) != 0x4F52 || con_read(ORFX_STATUS + 2, false) != 0x4658) {
+        printf("FAIL: no ID after the key\n"); return 1;
+    }
+
+    size_t pos = 0;
+    int frame = 0, bad = 0;
+    uint64_t worst = 0, sum = 0;
+    int shown = 0;
+    while (pos + 1 < stream.size() && frame < maxf) {
+        // one frame's words, to its GO
+        int m_dl = 0;
+        for (;;) {
+            uint16_t w = (uint16_t)(stream[pos] << 8 | stream[pos + 1]); pos += 2;
+            bool cmd = !m.data_left && m.sel_m >= -1;
+            put(w);
+            orfx_word(&m, w);
+            if (cmd && (w & 0xf000) == ORFX_OP_GO) break;
+            (void)m_dl;
+            if (pos + 1 >= stream.size()) break;
+        }
+        con_idle(4);
+        int buf = frame & 1;
+        // the core draws; the console reads the shown picture now and then (the slave's copy)
+        uint64_t t0 = clocks;
+        int guard = 0;
+        while (status() & 1) {
+        if (getenv("PROFILE")) prof();
+            for (int k = 0; k < 40; k++) {
+                if (getenv("NOCON") == 0 && rnd() % 3 == 0) con_read(ORFX_PIC_BASE + (rnd() % 35840) * 2, rnd() & 1);
+                else con_idle(1 + rnd() % 20);
+            }
+            con_idle(2);
+            if (++guard > 200000) { printf("FAIL: frame %d never finished\n", frame); return 1; }
+        }
+        uint64_t dt = clocks - t0;
+        sum += dt; if (dt > worst) worst = dt;
+        // the picture, from the SRAM model
+        uint32_t base = buf ? 0x10000 : 0;
+        int diffs = 0, first = -1;
+        for (int i = 0; i < ORFX_W * ORFX_H; i += 2) {
+            uint16_t w = sram[base + i / 2];
+            if ((w >> 8) != m.pic[buf][i]) { if (first < 0) first = i; diffs++; }
+            if ((w & 0xff) != m.pic[buf][i + 1]) { if (first < 0) first = i + 1; diffs++; }
+        }
+        // the colours and the picture through the console's reads, every 25th frame (and the first two)
+        bool full = frame < 2 || frame % 25 == 0;
+        int cdiffs = 0;
+        if (full) {
+            put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); shown = buf;
+            for (int i = 0; i < ORFX_W * ORFX_H; i += 2) {
+                uint16_t w = con_read(ORFX_PIC_BASE + i, (i & 15) != 14);
+                if ((w >> 8) != m.pic[buf][i] || (w & 0xff) != m.pic[buf][i + 1]) cdiffs++;
+            }
+            con_idle(2);
+        }
+        int pdiffs = 0;
+        for (int s = 1; s <= 253; s++) {
+            uint16_t c = full ? con_read(ORFX_PIC_PAL + 2 * s, false) : 0;
+            if (full && c != m.slotpal[buf][s] && s <= m.slots[buf]) pdiffs++;
+        }
+        uint16_t nslots = con_read(ORFX_STATUS + 10, false);
+        if (diffs || cdiffs || pdiffs || (full && nslots != m.slots[buf])) {
+            bad++;
+            if (bad < 8) printf("frame %4d: %d pixels differ in the SRAM (first %d: %02x, the model %02x), %d through the "
+                                "console, %d colours, slots %u / %d\n", frame, diffs, first,
+                                first >= 0 ? (first & 1 ? sram[base + first / 2] & 0xff : sram[base + first / 2] >> 8) : 0,
+                                first >= 0 ? m.pic[buf][first] : 0, cdiffs, pdiffs, nslots, m.slots[buf]);
+        }
+        if (frame % 25 == 0)
+            printf("frame %4d: %.2f ms to draw (%llu clocks)%s%s\n", frame, dt / 50000.0, (unsigned long long)dt,
+                   diffs ? " DIFFERS" : " ok", full ? " (read through the console)" : "");
+        frame++;
+    }
+    (void)shown;
+    printf("\n%d frames, %d differ; the core's time to draw: average %.2f ms, worst %.2f ms (sample at %d clocks)\n",
+           frame, bad, sum / 50000.0 / (frame ? frame : 1), worst / 50000.0, SAMPLE);
+    if (getenv("PROFILE")) {
+        uint64_t tot = 0; for (int i = 0; i < 64; i++) tot += st_hist[i];
+        for (int i = 0; i < 64; i++) if (st_hist[i]) printf("  state %2d: %5.1f %%  (%.2f ms a frame)\n", i, 100.0 * st_hist[i] / tot, st_hist[i] / 50000.0 / frame);
+    }
+    printf("%s\n", bad ? "FAIL" : "PASS");
+    delete top;
+    return bad ? 2 : 0;
+}

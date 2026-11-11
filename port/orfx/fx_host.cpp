@@ -141,6 +141,15 @@ int main(int argc, char** argv)
                        i, diffs, first % ORFX_W, first / ORFX_W, ref[first], got[first]);
         }
         uint32_t cyc = orfx_cycles(&fx);
+        {   /* the workload, for sizing the RTL: worst of each count */
+            static uint32_t mx[10]; static const char* nm[10] = {"road_words","tile_words","map_words","spr_scan",
+                "spr_lines","spr_words","spr_nibbles","spr_pixels","new_colours","hash_probes"};
+            uint32_t* v = (uint32_t*)&fx.n;
+            for (int k = 0; k < 10; k++) if (v[k] > mx[k]) mx[k] = v[k];
+            if (i == frames - 1) for (int k = 0; k < 10; k++) printf("  worst %-12s %u\n", nm[k], mx[k]);
+            static uint64_t sm[10]; for (int k = 0; k < 10; k++) sm[k] += v[k];
+            if (i == frames - 1) for (int k = 0; k < 10; k++) printf("  avg   %-12s %llu\n", nm[k], (unsigned long long)(sm[k] / frames));
+        }
         sum_cyc += cyc; if (cyc > worst_cyc) { worst_cyc = cyc; worst_cyc_frame = i; }
         sum_words += nwords; if (nwords > worst_words && i > 0) { worst_words = nwords; worst_words_frame = i; }
         int b = i & 1;

@@ -24,7 +24,7 @@ extern "C" {
 #define ORFX_PIC_PAL     0x3D2000   /* 256 words: the 32X colour (BGR555) of each slot, for the picture shown */
 #define ORFX_STATUS      0x3D3000   /* words: 0 'OR', 1 'FX', 2 status, 3 frames drawn, 4 the last frame's time
                                        (20 us units), 5 slots used, 6 colours without a slot, 7 version */
-#define ORFX_KEY0        0x3D3F00   /* the key: reads of KEY0 + 2k, k = 0x0F, 0x58, 0xE1 in that order, after a
+#define ORFX_KEY0        0x3D3E00   /* the key: reads of KEY0 + 2k, k = 0x0F, 0x58, 0xE1 in that order, after a
                                        console reset: until then the core is krikzz's map_ssf only */
 
 /* the private copy of the graphics (tools/or_sdpack.py, banks 16+ = the second PSRAM, never read by the game) */
