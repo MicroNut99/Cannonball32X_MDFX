@@ -298,18 +298,22 @@ module ordbg_core #(
 
 endmodule
 
-// a block RAM: one write port, one read port (registered address: Quartus infers an M9K)
+// a block RAM: one write port, one read port. Quartus's simple-dual-port template (the read address registered,
+// the read from it), and ramstyle "M9K" so it is never built from logic cells: the first build (11 Nov 2026) made
+// three of the four from registers (13,824 registers, 115 % of the chip)
 module ordbg_ram #(parameter AW = 7) (
     input             clk,
     input             we,
     input  [AW-1:0]   wa,
     input  [63:0]     wd,
     input  [AW-1:0]   ra,
-    output reg [63:0] rq
+    output [63:0]     rq
 );
-    reg [63:0] mem [0:(1 << AW) - 1];
+    (* ramstyle = "M9K, no_rw_check" *) reg [63:0] mem [0:(1 << AW) - 1];
+    reg [AW-1:0] ra_q;
     always @(posedge clk) begin
         if (we) mem[wa] <= wd;
-        rq <= mem[ra];
+        ra_q <= ra;
     end
+    assign rq = mem[ra_q];
 endmodule
