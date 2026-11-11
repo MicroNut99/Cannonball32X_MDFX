@@ -38,6 +38,9 @@ endif
 ifdef CB_SFX
 SHCCFLAGS += -DCB_SFX=$(CB_SFX)
 endif
+ifdef CB_MENU
+SHCCFLAGS += -DCB_MENU=$(CB_MENU)
+endif
 SHLDFLAGS = -T $(ROOTDIR)/ldscripts/mars.ld -Wl,-Map=$(BUILD)/output.map -nostdlib
 SHASFLAGS = --big
 LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys

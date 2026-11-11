@@ -26,6 +26,7 @@
 #include "engine/oinputs.hpp"
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
+#include "engine/otraffic.hpp"
 #include "render_cd32x.hpp"
 #include "globals.hpp"
 
@@ -59,9 +60,18 @@
 #ifndef CB_SFX
 #define CB_SFX 0
 #endif
+/* M5 (11 Nov 2026, the owner: "music in the attract mode as well", "an options window that opens when the start
+   button is held down, exactly like FBNeo_MetalSlug"): CB_MENU=1 - START held half a second in a race opens the
+   options window (Metal Slug CD32X's pause menu: the game stops, UP/DOWN pick, LEFT/RIGHT change, A or START does
+   it, B goes back); with CB_MUSIC the attract mode plays a CD track (the window's ATTRACT MUSIC, Magical Sound
+   Shower at first). Unset: the program as before. */
+#ifndef CB_MENU
+#define CB_MENU 0
+#endif
 #if CB_ORDBG
 #include "ordbg.h"
 #include "main.hpp"                       /* cannonball::state */
+#include "frontend/config.hpp"            /* the window's settings */
 bool g_ordbg = false;
 #endif
 
@@ -535,6 +545,18 @@ static uint8_t sfxOf(uint8_t cmd)           /* the game's command -> the pack's 
 // --------------------------------------------------------------------- M4: the game's sound commands
 static volatile int16_t gMusicReq = -1;     /* -1 nothing new, 0 stop, n: play disc track n */
 static int16_t gMusicOn = 0;                /* the track playing (0: none) */
+#if CB_MENU
+static int16_t gAttractTrack = CB_MUSIC ? 2 : 0;   /* the attract mode's CD track (0: none); the window's ATTRACT MUSIC */
+static bool inAttract()                     /* the title, the demo drive, the best outrunners, the logo */
+{
+    int g = outrun.game_state;
+    return g <= GS_LOGO || g == GS_REINIT;
+}
+static void attractMusic()                  /* after each tick: in the attract mode, its track (the arcade's is silent) */
+{
+    if (inAttract() && gMusicReq < 0 && gMusicOn != gAttractTrack) gMusicReq = gAttractTrack;
+}
+#endif
 void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.cpp), in cb_tick() */
 {
     cb_last_sound = cmd;
@@ -545,7 +567,11 @@ void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.c
 #if CB_ORDBG
     ordbg_post((uint16_t)(0x5C00 | cmd));   /* 5Cxx: the game's sound command xx (or_dump.py names them) */
 #endif
+#if CB_MENU
+    if (inAttract()) return;                /* the attract mode's music is ours (attractMusic), not the game's */
+#else
     if (outrun.game_state == GS_ATTRACT) return;   /* no music in the attract mode (Cannonball's osoundint.cpp) */
+#endif
 #if CB_MUSIC
     switch (cmd)
     {
@@ -571,6 +597,141 @@ static void musicService()                  /* after each tick: one CD command a
     MARS_SYS_COMM2 = (uint16_t)r;           /* repeat */
     cdCmd(CD_CMD_PLAY_TRACK);
     gMusicOn = r;
+}
+#endif
+
+#if CB_MENU
+// --------------------------------------------------------------------- M5: the options window (START held)
+/* Metal Slug CD32X's pause menu (FBNeo_MetalSlug m3/m3main.c pause_menu): START held half a second in a race; the
+   game stops under it; UP / DOWN pick, LEFT / RIGHT change, A or START does it, B goes back. MUSIC is a CD player: the
+   track changes at once (the race's own choice comes back at the next race); ATTRACT MUSIC is the attract mode's;
+   TIME and TRAFFIC are the arcade's DIP switches (the next stage's time and traffic; INFINITE / NONE at once). */
+static int gStartHeld = 0;
+static bool inRace() { int g = outrun.game_state; return g >= GS_START1 && g <= GS_BONUS; }
+#if CB_MUSIC
+static const char* const kTracks[6] = { "MAGICAL SOUND SHOWER", "PASSING BREEZE", "SPLASH WAVE", "LAST WAVE",
+                                        "VIVACIOUS", "OFF" };
+static int trackIdx(int t) { return t >= 2 && t <= 6 ? t - 2 : 5; }   /* disc track 2-6 -> 0-4, none -> OFF */
+#endif
+static const char* const kLevels[5] = { "EASY", "NORMAL", "HARD", "HARDEST", "" };
+static uint16_t menuPad() { cdCmd(CD_CMD_GET_PAD); uint16_t p = MARS_SYS_COMM8; return (p & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE ? 0 : p; }
+static void menuLine(int row, int col, const char* s)
+{
+    char b[41]; int i = 0;
+    for (; i < col && i < 40; i++) b[i] = ' ';
+    for (; *s && i < 40; s++, i++) b[i] = *s;
+    for (; i < 40; i++) b[i] = ' ';
+    b[40] = 0; overlay(row, b);
+}
+static char* putItem(char* p, char sel, const char* name, const char* val)
+{
+    *p++ = sel; *p++ = ' '; p = putStr(p, name);
+    if (val) { p = putStr(p, " < "); p = putStr(p, val); p = putStr(p, " >"); }
+    *p = 0; return p;
+}
+static void optionsMenu()
+{
+    enum { RESUME, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, NITEM };
+    int sel = 0;
+#if CB_MUSIC
+    int music = trackIdx(gMusicOn), attract = trackIdx(gAttractTrack);
+#endif
+    int time = config.engine.freeze_timer ? 4 : config.engine.dip_time & 3;
+    int traffic = config.engine.disable_traffic ? 4 : config.engine.dip_traffic & 3;
+    bool autoGear = config.controls.gear == config.controls.GEAR_AUTO;
+    uint16_t prev = (uint16_t)(menuPad() | SEGA_CTRL_START);   /* what is held now (B: the accelerator) counts once let go */
+    bool redraw = true;
+    int32_t mark = gFrameIndex;
+#if CB_ORDBG
+    ordbg_post(0x4B50);                     /* 4B50: the options window open (the core's frame marks every 0.5 s) */
+#endif
+    for (;;)
+    {
+        if (redraw)
+        {
+            for (int k = 0; k < 2; k++)     /* both buffers */
+            {
+                pageWait();
+                fill(0, FRAME_HEIGHT, SLOT_TEXT_BG);
+                char b[41];
+                menuLine(2, 8, "OUTRUN CD32X - PAUSED");
+                for (int i = 0; i < NITEM; i++)
+                {
+                    char c = sel == i ? '>' : ' ';
+                    if (i == RESUME) putItem(b, c, "RESUME", 0);
+#if CB_MUSIC
+                    else if (i == MUSIC) putItem(b, c, "MUSIC", kTracks[music]);
+                    else if (i == ATTRACT) putItem(b, c, "ATTRACT", kTracks[attract]);
+#else
+                    else if (i == MUSIC) putItem(b, c, "MUSIC", "NONE ON THE DISC");
+                    else if (i == ATTRACT) putItem(b, c, "ATTRACT", "NONE ON THE DISC");
+#endif
+                    else if (i == TIME) putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]);
+                    else if (i == TRAFFIC) putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]);
+                    else putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)");
+                    menuLine(6 + 2 * i, 3, b);
+                }
+                if (sel == MUSIC) menuLine(19, 1, "MUSIC: THE CD TRACK PLAYS AT ONCE");
+                if (sel == ATTRACT) menuLine(19, 1, "ATTRACT: THE TITLE AND DEMO'S MUSIC");
+                if (sel == TIME || sel == TRAFFIC) menuLine(19, 1, "FROM THE NEXT STAGE ON");
+                menuLine(22, 4, "UP/DOWN PICK  LEFT/RIGHT CHANGE");
+                menuLine(23, 4, "A/START: DO IT   B: BACK");
+                menuLine(25, 10, "Ported by MicroNut99");
+                pageFlip();
+            }
+            pageWait();
+            redraw = false;
+        }
+        else { int32_t f = gFrameIndex; while (gFrameIndex == f) {} }
+#if CB_ORDBG
+        if (gFrameIndex - mark >= 30) { mark = gFrameIndex; ordbg_frame(); }   /* (no stall while the window is open) */
+#endif
+        uint16_t pad = menuPad(), hit = pad & ~prev;
+        prev = pad;
+        if (hit & SEGA_CTRL_UP) { sel = (sel + NITEM - 1) % NITEM; redraw = true; }
+        if (hit & SEGA_CTRL_DOWN) { sel = (sel + 1) % NITEM; redraw = true; }
+        int d = (hit & SEGA_CTRL_RIGHT) ? 1 : (hit & SEGA_CTRL_LEFT) ? -1 : 0;
+        if (!d && (hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel != RESUME) d = 1;   /* A on a setting: the next value */
+        if (d)
+        {
+#if CB_MUSIC
+            if (sel == MUSIC)
+            {
+                music = (music + 6 + d) % 6;
+                gMusicReq = music == 5 ? 0 : music + 2;
+                musicService();
+            }
+            if (sel == ATTRACT) { attract = (attract + 6 + d) % 6; gAttractTrack = attract == 5 ? 0 : attract + 2; }
+#endif
+            if (sel == TIME)
+            {
+                time = (time + 5 + d) % 5;
+                config.engine.freeze_timer = time == 4;
+                outrun.freeze_timer = time == 4;
+                if (time < 4) config.engine.dip_time = time;
+            }
+            if (sel == TRAFFIC)
+            {
+                traffic = (traffic + 5 + d) % 5;
+                config.engine.disable_traffic = traffic == 4;
+                if (traffic < 4) config.engine.dip_traffic = traffic;
+                else otraffic.disable_traffic();
+            }
+            if (sel == GEAR)
+            {
+                autoGear = !autoGear;
+                config.controls.gear = autoGear ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
+            }
+            redraw = true;
+        }
+        if (hit & SEGA_CTRL_B) break;
+        if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel == RESUME) break;
+    }
+    while (menuPad() & (SEGA_CTRL_START | SEGA_CTRL_A | SEGA_CTRL_B)) { int32_t f = gFrameIndex; while (gFrameIndex == f) {} }
+    gStartHeld = -1000000;                  /* not again until START is let go */
+#if CB_ORDBG
+    ordbg_post(0x4B51);                     /* 4B51: the window closed */
+#endif
 }
 #endif
 
@@ -679,6 +840,9 @@ int main()
 
     uint16_t pad = 0, padOld = 0;
     bool showStatus = true;
+#if CB_MENU
+    bool menuReq = false;                   /* START held half a second in a race */
+#endif
 #if CB_ORDBG
     bool showPanel = false;                 /* X on a 6-button pad: the debug core's panel */
 #endif
@@ -715,16 +879,33 @@ int main()
                 CacheClear();               /* the master may hold old lines of the slave's colours */
             }
             padOld = pad;
+#if CB_MENU
+            if ((pad & SEGA_CTRL_START) && inRace()) { if (++gStartHeld == 15) menuReq = true; }   /* 15 ticks: 0.5 s */
+            else gStartHeld = 0;
+#endif
 
             uint32_t t0 = now();
             cb_tick(pad);
             tickSum += now() - t0; tickN++;
+#if CB_MENU && CB_MUSIC
+            attractMusic();
+#endif
 #if CB_MUSIC || CB_SFX
             musicService();
 #endif
             lastTick += 2;
         }
 
+#if CB_MENU
+        if (menuReq)                        /* the options window: the game stops under it */
+        {
+            menuReq = false;
+            optionsMenu();
+            lastTick = gFrameIndex;         /* the game goes on from where it stopped */
+            secFrame = gFrameIndex; pictures = 0;
+            padOld = SEGA_CTRL_START;
+        }
+#endif
         uint32_t t1 = now();
         Cd32xRender::begin_frame();
         uint32_t t2 = now();

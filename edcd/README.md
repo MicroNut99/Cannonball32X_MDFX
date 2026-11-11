@@ -38,6 +38,28 @@ Start the launcher from the EverDrive's menu with the disc in the Sega CD. The f
 - ares: the music follows the select screen (checked against the tracks: right track, right place) and the
   effects play at the start of a race. The balance of PCM effects against CD audio on a console is not measured.
 
+## The options window and the attract music (M5, V3, 11 Nov 2026)
+
+- **START held half a second in a race** opens the options window (Metal Slug CD32X's pause menu, the same layout and
+  keys): the game stops under it; UP / DOWN pick, LEFT / RIGHT change, A or START does it, B goes back. A button held
+  when it opens (B, the accelerator) counts only once it is let go.
+
+  | | |
+  |---|---|
+  | RESUME | back to the race |
+  | MUSIC | a CD player: Magical Sound Shower, Passing Breeze, Splash Wave, Last Wave, Vivacious, off - at once |
+  | ATTRACT | the title and demo's track (Magical Sound Shower at first; off) |
+  | TIME | the arcade's DIP: easy / normal / hard / hardest from the next stage; infinite at once |
+  | TRAFFIC | the arcade's DIP: easy / normal / hard / hardest from the next stage; none at once |
+  | GEAR | manual (C changes low / high) or automatic |
+
+  Not kept after a power-off. Posted to the debug core: `4B50` open, `4B51` closed.
+- **Music in the attract mode**: the arcade's attract mode sends no music, so the game plays the ATTRACT track (CD
+  track 2) whenever it is in the title, demo drive, best outrunners or logo, and the race's own choice from the
+  music-select screen on.
+- `CB_MENU=1` (`build_edcd.sh` sets it; `CB_MENU=0` leaves it out). The default build is still byte-identical
+  (md5 `ef1dd2b6…`). The program is on the disc, so this is a new disc (V3); the launcher is V2's, byte for byte.
+
 ## What is in the 14 MB file (`tools/or_sdpack.py`)
 
 | cart | |
