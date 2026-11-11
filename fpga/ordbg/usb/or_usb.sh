@@ -28,12 +28,17 @@ echo "port: ${PORT:-none found}"
 E() { mono "$EDLINK" "$@"; }
 if [ "$WAIT" != read ]; then
   [ -f "$LAUNCHER" ] || { echo "no launcher $LAUNCHER (LAUNCHER=...)"; exit 1; }
-  [ -f "$CORE" ] || { echo "no core $CORE: build it with fpga/ordbg/quartus/build_ordbg.bat (CORE=...)"; exit 1; }
-  echo "start $(basename "$LAUNCHER") with $(basename "$CORE") ..."
-  E run --file "$LAUNCHER" --fpga "$CORE"
+  if [ -f "$CORE" ]; then
+    echo "start $(basename "$LAUNCHER") with the debug core $(basename "$CORE") ..."
+    E run --file "$LAUNCHER" --fpga "$CORE"
+  else
+    echo "start $(basename "$LAUNCHER") (no mega-pro.rbf here: the standard mapper, the game's panel says NONE) ..."
+    E run --file "$LAUNCHER"
+  fi
   echo "wait $WAIT s (play, or let the attract mode run) ..."
   sleep "$WAIT"
 fi
+[ -f "$CORE" ] || { echo "no debug core: nothing to read (the game runs; X shows its panel)"; exit 0; }
 echo "read the core (4 KB of the mapper's own bytes, 0x1830000) ..."
 E memrd --addr 0x1830000 --len 0x1000 --file "or_$T.bin"
 python3 or_dump.py "or_$T.bin" | tee "or_$T.txt"
