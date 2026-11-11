@@ -51,6 +51,7 @@ Without the file (or on a plain EverDrive, or a RAM cart) the game runs the same
 | `quartus/` | krikzz's map_ssf project with these files; `build_ordbg.bat` |
 | `sim/` | Verilator: the recorder through the console's pins (`make run`: 8 seeds, the console taking its data 40, 60 and 80 ns into a read) |
 | `usb/or_usb.bat`, `usb/or_dump.py` | start over USB and read the core; the report |
+| `ares/ordbg-model.patch` | the model for ares_android (`git apply`; on top of `ad6131d`) |
 | `../../port/32x/ordbg.h` | the game's side (the key, posts, frames, values, the panel's reads) |
 | `LICENSE-krikzz-mega-ed-pub.txt` | krikzz's MIT licence; the files here are MIT too |
 
@@ -61,7 +62,7 @@ Without the file (or on a plain EverDrive, or a RAM cart) the game runs the same
   frame times, the trail (128 entries, banks applied, writes, back-to-back reads with /OE held), the MCU's bytes
   equal to the console's, the stall freeze and its count, clear, the reset.
 - The whole mapper (krikzz's `structs.sv`, `map_ssf.sv` + these) lints in Verilator.
-- **ares** (`ares_android` branch `ordbg-model`: the same registers and commands as a C++ model, chosen by
-  `mega-pro.rbf.ares` = `ordbg`): the game finds the core, posts its codes, marks its frames, the X panel reads it.
+- **ares** (`ares/ordbg-model.patch` on ares_android `ad6131d`, `git apply` it - not pushed to ares_android: the
+  same registers and commands as a C++ model, chosen by `mega-pro.rbf.ares` = `ordbg` beside the rbf): the game finds the core, posts its codes, marks its frames, the X panel reads it.
   ares answers at once and its time is the VDP's lines: it says nothing about the bus.
 - **Not yet:** Quartus (the fit and timing come from the owner's PC) and the console.

@@ -50,5 +50,5 @@ built with `CB_EDCD=1 CB_ORDBG=1` (both off: the same program as before, byte fo
 
 In ares (`ares_android`, EverDrive PRO board, the packed 14 MB launcher, BootCamp `e283d48`): the launcher boots,
 the game finds `OUTRUN.PAK` from the SD card (CRC `41F856C6`, the packer's), skips the CD, runs the attract mode;
-the X panel shows; with the `ordbg` model (branch `ordbg-model`) the core answers and records. **Not yet run on a
+the X panel shows; with the `ordbg` model (`fpga/ordbg/ares/ordbg-model.patch`) the core answers and records. **Not yet run on a
 console.** Same frame rate as before (ares: 6-8 FPS): this build changes where the data comes from, not the drawing.
