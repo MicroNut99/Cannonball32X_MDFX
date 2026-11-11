@@ -11,8 +11,12 @@
 # open the port (if "permission denied": sudo chmod a+rw /dev/ttyACM0). The console ON and at the EverDrive's file
 # list, the disc in the Sega CD. Each read writes or_<time>.bin and or_<time>.txt here: send the .txt to Claude.
 cd "$(dirname "$0")"
-LAUNCHER="${LAUNCHER:-../../../disc/EDCD_OR_CD32X_EDCD14_V2.32X}"
-CORE="${CORE:-../../../disc/mega-pro.rbf}"
+# the launcher and the core: beside this script (the Linux package), else the repository's disc/ folder
+L=EDCD_OR_CD32X_EDCD14_V2.32X
+[ -f "$L" ] && D_L="$L" || D_L="../../../disc/$L"
+[ -f mega-pro.rbf ] && D_C=mega-pro.rbf || D_C=../../../disc/mega-pro.rbf
+LAUNCHER="${LAUNCHER:-$D_L}"
+CORE="${CORE:-$D_C}"
 EDLINK="${EDLINK:-edlink.exe}"
 WAIT="${1:-60}"
 T=$(date +%H%M%S)
