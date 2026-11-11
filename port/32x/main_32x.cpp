@@ -44,6 +44,21 @@
 #ifndef CB_ORDBG
 #define CB_ORDBG 0
 #endif
+/* M4a (11 Nov 2026): CB_MUSIC=1 the game's music commands play the disc's CD audio tracks (the owner's recordings,
+   tools/or_music.py): 0x85 Magical Sound Shower = track 2, 0x81 Passing Breeze = 3, 0x82 Splash Wave = 4,
+   0xA5 Last Wave = 5 (track 6, Vivacious, is on the disc but no command asks for it); 0x00 (FM_RESET) stops it.
+   0x80 (RESET) does not: the game sends it at every car it passes (otraffic.cpp). */
+#ifndef CB_MUSIC
+#define CB_MUSIC 0
+#endif
+/* M4b: CB_SFX=1 the game's one-shot effects on the Sega CD's PCM chip: SFX01.BIN on the disc (tools/or_sfx.py: the
+   arcade's own effects, rendered from your ROMs by Cannonball's sound code, tools/sfx_render), loaded with CMD 53
+   at the start, each played with the next pad request (CMD 48, the effect in COMM0's high byte). The table
+   gSfxOf below is or_sfx.py's EFFECTS order. Looped effects (slip, crowd, safety zone, waves) and the engine
+   are not there: the stack can neither stop a sample nor bend its pitch. */
+#ifndef CB_SFX
+#define CB_SFX 0
+#endif
 #if CB_ORDBG
 #include "ordbg.h"
 #include "main.hpp"                       /* cannonball::state */
@@ -54,6 +69,9 @@ bool g_ordbg = false;
 #define CD_CMD_CHUNK_TO_CART  46
 #define CD_CMD_GET_PAD        48
 #define CD_CMD_TEXT_ONOFF     52
+#define CD_CMD_PLAY_TRACK     45            /* COMM2 = track (bit 15: once) */
+#define CD_CMD_STOP_AUDIO     54
+#define CD_CMD_LOAD_PCM       53            /* COMM2 = n: SFXnn.BIN -> COMM12 = effects */
 #define CD_FILE_OUTRUN        200           /* OpenLara Sub-CPU, unchanged: 200 = TITLE.PKD -> slot 4 */
 #define CD_PACK_CART          0x02080000    /* cart offset 0x080000 as the SH2 sees it */
 #define CD_COMM8_32           (*(volatile uint32_t *)0x20004028)
@@ -502,6 +520,60 @@ static void drawPanel(int fpsNow)
 }
 #endif
 
+#if CB_SFX
+// --------------------------------------------------------------------- M4b: the effects on the PCM chip
+static int     gSfxCount = 0;               /* effects in the pack (0: none loaded) */
+static uint8_t gSfxQ[4]; static int gSfxN = 0;
+static uint8_t sfxOf(uint8_t cmd)           /* the game's command -> the pack's effect (tools/or_sfx.py EFFECTS) */
+{
+    static const uint8_t cmds[] = { 0x9F, 0x9D, 0x9E, 0x94, 0x95, 0x86, 0x8F, 0x92, 0x90, 0x99, 0x9B, 0x84 };
+    for (unsigned i = 0; i < sizeof cmds; i++) if (cmds[i] == cmd) return (uint8_t)(i + 1);
+    return 0;
+}
+#endif
+#if CB_MUSIC || CB_SFX
+// --------------------------------------------------------------------- M4: the game's sound commands
+static volatile int16_t gMusicReq = -1;     /* -1 nothing new, 0 stop, n: play disc track n */
+static int16_t gMusicOn = 0;                /* the track playing (0: none) */
+void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.cpp), in cb_tick() */
+{
+    cb_last_sound = cmd;
+#if CB_SFX
+    uint8_t fx = sfxOf(cmd);
+    if (fx && fx <= gSfxCount && gSfxN < 4) gSfxQ[gSfxN++] = fx;
+#endif
+#if CB_ORDBG
+    ordbg_post((uint16_t)(0x5C00 | cmd));   /* 5Cxx: the game's sound command xx (or_dump.py names them) */
+#endif
+    if (outrun.game_state == GS_ATTRACT) return;   /* no music in the attract mode (Cannonball's osoundint.cpp) */
+#if CB_MUSIC
+    switch (cmd)
+    {
+        case 0x85: gMusicReq = 2; break;     /* MUSIC_MAGICAL */
+        case 0x81: gMusicReq = 3; break;     /* MUSIC_BREEZE */
+        case 0x82: gMusicReq = 4; break;     /* MUSIC_SPLASH */
+        case 0xA5: gMusicReq = 5; break;     /* MUSIC_LASTWAVE */
+        case 0x00: gMusicReq = 0; break;     /* FM_RESET: the music stops */
+        default: break;
+    }
+#endif
+}
+static void musicService()                  /* after each tick: one CD command at most */
+{
+#if !CB_MUSIC
+    return;
+#endif
+    int16_t r = gMusicReq;
+    if (r < 0) return;
+    gMusicReq = -1;
+    if (r == 0) { if (gMusicOn) { cdCmd(CD_CMD_STOP_AUDIO); gMusicOn = 0; } return; }
+    if (r == gMusicOn) return;              /* already playing (the select screen asks again) */
+    MARS_SYS_COMM2 = (uint16_t)r;           /* repeat */
+    cdCmd(CD_CMD_PLAY_TRACK);
+    gMusicOn = r;
+}
+#endif
+
 // --------------------------------------------------------------------- main
 extern "C" long __CTOR_LIST__[];        /* mars.ld: count, then the constructors, then 0 */
 
@@ -578,6 +650,13 @@ int main()
         halt("OUTRUN.PAK IS NOT A VALID PACK", 0);
     }
     CD_STATE(0x4B03);                                       /* engine initialised */
+#if CB_SFX
+    MARS_SYS_COMM2 = 1;                                     /* SFX01.BIN -> the PCM chip (a CD read: before any music) */
+    CD_COMM12_16 = 0;
+    cdCmd(CD_CMD_LOAD_PCM);
+    gSfxCount = MARS_SYS_COMM0 == 0 ? CD_COMM12_16 : 0;
+    CD_STATE((uint16_t)(0x4B30 | (gSfxCount & 15)));        /* 4B3n: n effects loaded (4B30: none) */
+#endif
 
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);
@@ -613,6 +692,16 @@ int main()
         for (int i = 0; i < due; i++)
         {
             MARS_SYS_COMM2 = 0;
+#if CB_SFX
+            if (gSfxN)                      /* an effect rides on the pad request (COMM0's high byte) */
+            {
+                uint16_t fx = gSfxQ[0];
+                for (int k = 1; k < gSfxN; k++) gSfxQ[k - 1] = gSfxQ[k];
+                gSfxN--;
+                cdCmd((uint16_t)(CD_CMD_GET_PAD | fx << 8));
+            }
+            else
+#endif
             cdCmd(CD_CMD_GET_PAD);
             pad = MARS_SYS_COMM8;
             if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
@@ -630,6 +719,9 @@ int main()
             uint32_t t0 = now();
             cb_tick(pad);
             tickSum += now() - t0; tickN++;
+#if CB_MUSIC || CB_SFX
+            musicService();
+#endif
             lastTick += 2;
         }
 

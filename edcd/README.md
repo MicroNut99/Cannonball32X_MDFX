@@ -12,12 +12,31 @@ NAME=OR_CD32X_EDCD14_V2 bash edcd/build_edcd.sh  # the next build: a new name (t
 
 | makes (disc/) | |
 |---|---|
-| `<NAME>.cue` + `.bin` | the disc: burn it (about 5 MB: the data and the kit's short audio track) |
+| `<NAME>.cue` + `.bin` | the disc: burn it (about 230 MB with the music: data + 5 CD audio tracks; 5 MB without) |
 | `EDCD_<NAME>.32X` | the launcher, 14 MB (`MB=4`: 4 MB): copy it to the SD card |
 | `<NAME>.md5` | the three md5s |
 
 Start the launcher from the EverDrive's menu with the disc in the Sega CD. The first screen says
 `CHECKING OUTRUN.PAK FROM THE SD CARD` and whether the debug core answered; the game follows.
+
+## Music and effects (M4, 11 Nov 2026)
+
+- **Music:** put your recordings in `Music/` (named `01. …` to `05. …`: Magical Sound Shower, Passing Breeze,
+  Splash Wave, Last Wave, Vivacious). `tools/or_music.py` (ffmpeg) makes `music/Track02-06.wav`, which go on the disc
+  as CD audio tracks 2-6. The game's own music commands pick the track (`CB_MUSIC`): the music-select screen
+  previews it, the race plays it, Last Wave at the high score; FM_RESET stops it. Vivacious (track 6) is on the disc,
+  but nothing in the arcade game asks for it. No music in the attract mode (as Cannonball).
+- **Effects:** the arcade's own, rendered on the PC by Cannonball's sound code from your ROMs (`tools/sfx_render`:
+  the Z80 sound program with its YM2151 and Sega PCM chips), packed by `tools/or_sfx.py` into `SFX01.BIN` for the
+  Sega CD's PCM chip (64 KB): Get Ready, Checkpoint, Congratulations, the start signals, the checkpoint ding, two
+  crashes, the rebound, two beeps, coin. Loaded with CMD 53 at the start (status `4B3n`: n effects), each played
+  with the next pad request. **Not there:** the engine, tyre slip, crowd, safety zone and waves (looped or
+  pitch-bent: the stack can neither stop a sample nor bend its pitch). The recording `06. Sound Effects.mp3` is not
+  used: the voices in it match the rendered ones, but which of its other sounds is which can't be told reliably,
+  and the rendered set is the game's exact one.
+- Needs `ffmpeg` and `g++` for the build; without them the disc is silent and the game the same.
+- ares: the music follows the select screen (checked against the tracks: right track, right place) and the
+  effects play at the start of a race. The balance of PCM effects against CD audio on a console is not measured.
 
 ## What is in the 14 MB file (`tools/or_sdpack.py`)
 

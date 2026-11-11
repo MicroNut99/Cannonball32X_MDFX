@@ -26,6 +26,7 @@ BC="${BOOTCAMP:-$HERE/../CD32X-BootCamp}"
 NAME="${NAME:-OR_CD32X_EDCD14_V1}"
 MB="${MB:-14}"
 ORDBG="${ORDBG:-1}"
+MUSIC_SRC="${MUSIC_SRC:-$HERE/Music}"       # your recordings (tools/or_music.py makes music/TrackNN.wav from them)
 ROOTDIR="${ROOTDIR:-/opt/toolchains/sega}"
 case "$NAME" in *[!A-Za-z0-9_]*|"") echo "*** NAME: letters, digits and _ only"; exit 1;; esac
 [ -f "$BC/build.sh" ] && [ -f "$BC/tools/check_boot.py" ] || { echo "*** no CD32X BootCamp at $BC (set BOOTCAMP=)"; exit 1; }
@@ -40,9 +41,29 @@ else
   echo "    up to date"
 fi
 
-echo "==> 2. the program (CB_EDCD=1 CB_ORDBG=$ORDBG)"
+echo "==> 1b. the music (CD audio tracks 2-6)"
+if [ ! -f "$HERE/music/Track06.wav" ] && [ -d "$MUSIC_SRC" ]; then
+  command -v ffmpeg > /dev/null || { echo "*** ffmpeg missing (sudo apt install ffmpeg): it makes music/ from $MUSIC_SRC"; exit 1; }
+  python3 "$HERE/tools/or_music.py" "$MUSIC_SRC" "$HERE/music"
+fi
+CB_MUSIC=0
+if [ -f "$HERE/music/Track06.wav" ]; then CB_MUSIC=1; echo "    music/Track02-06.wav: on the disc, the game plays them"; else echo "    no music/ (no $MUSIC_SRC): a silent disc"; fi
+
+echo "==> 1c. the effects (SFX01.BIN for the Sega CD's PCM chip, from your ROMs)"
+CB_SFX=0
+if command -v g++ > /dev/null && command -v ffmpeg > /dev/null; then
+  bash "$HERE/tools/sfx_render/build.sh" > /dev/null
+  rm -rf "$HERE/build/sfx"; mkdir -p "$HERE/build/sfx"
+  "$HERE/tools/sfx_render/build/sfx_render" "$HERE/OUTRUN.PAK" "$HERE/build/sfx" > "$HERE/build/sfx/render.log"
+  python3 "$HERE/tools/or_sfx.py" "$HERE/build/sfx" "$HERE/build/sfx/SFX01.BIN" | tail -1
+  CB_SFX=1
+else
+  echo "    no g++ or ffmpeg: no effects"
+fi
+
+echo "==> 2. the program (CB_EDCD=1 CB_ORDBG=$ORDBG CB_MUSIC=$CB_MUSIC CB_SFX=$CB_SFX)"
 make -C "$HERE/port/32x" clean > /dev/null
-make -C "$HERE/port/32x" ROOTDIR="$ROOTDIR" CB_EDCD=1 CB_ORDBG="$ORDBG" > "$HERE/port/32x/edcd_build.log" 2>&1 \
+make -C "$HERE/port/32x" ROOTDIR="$ROOTDIR" CB_EDCD=1 CB_ORDBG="$ORDBG" CB_MUSIC="$CB_MUSIC" CB_SFX="$CB_SFX" > "$HERE/port/32x/edcd_build.log" 2>&1 \
   || { tail -20 "$HERE/port/32x/edcd_build.log"; echo "*** the program did not build"; exit 1; }
 grep -a -q "CHECKING OUTRUN.PAK FROM THE SD CARD" "$HERE/port/32x/Cannonball.32x" || { echo "*** the program has no EDCD part - stopping"; exit 1; }
 
@@ -69,6 +90,8 @@ G="$T/outrun"
 mkdir -p "$G/cd"
 cp "$HERE/port/32x/Cannonball.32x" "$G/outrun.rom"
 cp "$HERE/OUTRUN.PAK" "$G/cd/OUTRUN.PAK"
+if [ "$CB_MUSIC" = 1 ]; then mkdir -p "$G/music"; cp "$HERE"/music/Track0[2-6].wav "$G/music/"; fi
+if [ "$CB_SFX" = 1 ]; then cp "$HERE/build/sfx/SFX01.BIN" "$G/cd/SFX01.BIN"; fi
 python3 -c "from PIL import Image; Image.open('$HERE/splash.jpg').convert('RGB').save('$G/splash.png')"
 printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
 

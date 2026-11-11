@@ -14,9 +14,9 @@ Without the file (or on a plain EverDrive, or a RAM cart) the game runs the same
 1. On the PC with Quartus: double-click `quartus\build_ordbg.bat`. It writes `disc\mega-pro.rbf` (and its fit and
    timing summaries; **no slack may be negative**).
 2. Either copy `mega-pro.rbf` next to `EDCD_OR_CD32X_EDCD14_V1.32X` on the SD card and start the launcher with the
-   disc in the Sega CD, or run `usb\or_usb.bat` (edits at its top: the edlink path, the launcher's name): it sends
+   disc in the Sega CD, or run `usb/or_usb.sh` on Linux (`mono edlink.exe`; `usb\or_usb.bat` on Windows): it sends
    the launcher and the core over USB, waits, reads the core and prints the report (`or_dump.py`).
-3. Read again any time with `or_usb.bat read` (the game keeps running: the MCU reads the core's own bytes).
+3. Read again any time with `./or_usb.sh read` (the game keeps running: the MCU reads the core's own bytes).
 
 ## What it records
 
@@ -50,7 +50,7 @@ Without the file (or on a plain EverDrive, or a RAM cart) the game runs the same
 | `mapper/map_ordbg.sv`, `mapper/hub.sv` | krikzz's map_ssf + the recorder; krikzz's hub with map_ordbg in map_ssf's place |
 | `quartus/` | krikzz's map_ssf project with these files; `build_ordbg.bat` |
 | `sim/` | Verilator: the recorder through the console's pins (`make run`: 8 seeds, the console taking its data 40, 60 and 80 ns into a read) |
-| `usb/or_usb.bat`, `usb/or_dump.py` | start over USB and read the core; the report |
+| `usb/or_usb.sh` (Linux, mono) / `usb/or_usb.bat` (Windows), `usb/or_dump.py` | start over USB and read the core; the report |
 | `ares/ordbg-model.patch` | the model for ares_android (`git apply`; on top of `ad6131d`) |
 | `../../port/32x/ordbg.h` | the game's side (the key, posts, frames, values, the panel's reads) |
 | `LICENSE-krikzz-mega-ed-pub.txt` | krikzz's MIT licence; the files here are MIT too |

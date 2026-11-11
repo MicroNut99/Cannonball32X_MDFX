@@ -14,7 +14,7 @@ rem --- change these to yours --------------------------------------------------
 set EDLINK=edlink.exe
 set PORT=
 rem   (set PORT=--port COM6 if edlink does not find the cart by itself)
-set LAUNCHER=..\..\..\disc\EDCD_OR_CD32X_EDCD14_V1.32X
+set LAUNCHER=..\..\..\disc\EDCD_OR_CD32X_EDCD14_V2.32X
 set CORE=..\..\..\disc\mega-pro.rbf
 rem -------------------------------------------------------------------------------------------------------
 set WAIT=%1

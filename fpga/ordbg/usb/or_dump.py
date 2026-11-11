@@ -13,7 +13,15 @@ CODES = {0x4B00: 'main() reached', 0x4B01: 'constructors done, the pack next', 0
          0x4B2A: 'no ORPK mark: not a packed launcher (the pack from the CD)', 0x4B2B: 'the mark is bad',
          0x4B2C: 'no OUTR header at 0x080000', 0x4B2D: "the SD card's copy has a bad CRC (the pack from the CD)",
          0x4BE1: 'OUTRUN.PAK not on the disc', 0x4BE2: 'a bad chunk', 0x4BE3: 'the pack header is wrong',
-         0x4BE4: 'the Sub-CPU did not answer'}
+         0x4BE4: 'the Sub-CPU did not answer', 0x4B30: 'no effects loaded (SFX01.BIN)'}
+SOUNDS = {0x00: 'FM_RESET (music off)', 0x80: 'RESET', 0x81: 'MUSIC Passing Breeze', 0x82: 'MUSIC Splash Wave',
+          0x84: 'COIN_IN', 0x85: 'MUSIC Magical Sound Shower', 0x86: 'YM_CHECKPOINT', 0x8A: 'INIT_SLIP', 0x8B: 'STOP_SLIP',
+          0x8D: 'INIT_CHEERS', 0x8E: 'STOP_CHEERS', 0x8F: 'CRASH1', 0x90: 'REBOUND', 0x92: 'CRASH2', 0x94: 'SIGNAL1',
+          0x95: 'SIGNAL2', 0x96: 'INIT_WEIRD', 0x97: 'STOP_WEIRD', 0x99: 'BEEP1', 0x9B: 'BEEP2', 0x9C: 'INIT_CHEERS2',
+          0x9D: 'VOICE_CHECKPOINT', 0x9E: 'VOICE_CONGRATS', 0x9F: 'VOICE_GETREADY', 0xA0: 'INIT_SAFETYZONE',
+          0xA1: 'STOP_SAFETYZONE', 0xA4: 'PCM_WAVE', 0xA5: 'MUSIC Last Wave'}
+for _n in range(1, 16): CODES[0x4B30 + _n] = '%d effects loaded (SFX01.BIN)' % _n
+for _c, _s in SOUNDS.items(): CODES[0x5C00 + _c] = 'sound command: ' + _s
 
 def main():
     if len(sys.argv) != 2:

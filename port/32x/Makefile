@@ -32,6 +32,12 @@ endif
 ifdef CB_ORDBG
 SHCCFLAGS += -DCB_ORDBG=$(CB_ORDBG)
 endif
+ifdef CB_MUSIC
+SHCCFLAGS += -DCB_MUSIC=$(CB_MUSIC)
+endif
+ifdef CB_SFX
+SHCCFLAGS += -DCB_SFX=$(CB_SFX)
+endif
 SHLDFLAGS = -T $(ROOTDIR)/ldscripts/mars.ld -Wl,-Map=$(BUILD)/output.map -nostdlib
 SHASFLAGS = --big
 LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
