@@ -53,7 +53,10 @@ Start the launcher from the EverDrive's menu with the disc in the Sega CD. The f
   | TRAFFIC | the arcade's DIP: easy / normal / hard / hardest from the next stage; none at once |
   | GEAR | manual (C changes low / high) or automatic |
 
-  Not kept after a power-off. Posted to the debug core: `4B50` open, `4B51` closed.
+  Not kept after a power-off. Posted to the debug core: `4B50` open, `4B51` closed. The half second is real time
+  (30 vblanks), not game ticks (at 6 FPS a tick can be 9 vblanks apart).
+- ares (V3, the ordbg model): opened at the start line and in the race with B held; B closed it; RESUME with B
+  held drove on; MUSIC switched the CD track at once; TIME, ATTRACT and GEAR changed. Not yet on a console.
 - **Music in the attract mode**: the arcade's attract mode sends no music, so the game plays the ATTRACT track (CD
   track 2) whenever it is in the title, demo drive, best outrunners or logo, and the race's own choice from the
   music-select screen on.

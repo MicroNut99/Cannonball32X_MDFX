@@ -727,8 +727,8 @@ static void optionsMenu()
         if (hit & SEGA_CTRL_B) break;
         if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel == RESUME) break;
     }
-    while (menuPad() & (SEGA_CTRL_START | SEGA_CTRL_A | SEGA_CTRL_B)) { int32_t f = gFrameIndex; while (gFrameIndex == f) {} }
-    gStartHeld = -1000000;                  /* not again until START is let go */
+    gStartHeld = -1;                        /* not again until START is let go (no wait for the buttons: B is the
+                                               accelerator, held through the window) */
 #if CB_ORDBG
     ordbg_post(0x4B51);                     /* 4B51: the window closed */
 #endif
@@ -880,7 +880,11 @@ int main()
             }
             padOld = pad;
 #if CB_MENU
-            if ((pad & SEGA_CTRL_START) && inRace()) { if (++gStartHeld == 15) menuReq = true; }   /* 15 ticks: 0.5 s */
+            if ((pad & SEGA_CTRL_START) && inRace())        /* half a second of real time (30 vblanks): a tick */
+            {                                               /* can be 2-9 vblanks apart at this frame rate */
+                if (gStartHeld == 0) gStartHeld = gFrameIndex | 1;
+                else if (gStartHeld > 0 && gFrameIndex - gStartHeld >= 30) { menuReq = true; gStartHeld = -1; }
+            }
             else gStartHeld = 0;
 #endif
 
