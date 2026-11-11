@@ -274,12 +274,11 @@ module orfx_core (
     wire [12:0] lbr_q = lb_wsel ? lb1_q : lb0_q;
     wire [12:0] lbo_q = lbo_sel ? lb1_q : lb0_q;
 
-    // the output unit's tables: pixel -> slot (this frame), colour hash -> slot, the slots' colours (x 2: the
-    // output unit's copy, and the console's, read from the pins)
-    reg         map_we;   reg [12:0] map_wa;  reg [7:0] map_wd;  reg [12:0] map_ra;  wire [7:0] map_q;
+    // the output unit's tables: colour hash -> slot (this frame), the slots' colours (x 2: the output unit's copy,
+    // and the console's, read from the pins). (No pixel -> slot table: it would not fit; every pixel's colour is
+    // looked up in the hash, which gives the same slot.)
     reg         hash_we;  reg  [8:0] hash_wa; reg [7:0] hash_wd; reg  [8:0] hash_ra; wire [7:0] hash_q;
     reg         sp_we;    reg  [8:0] sp_wa;   reg [14:0] sp_wd;  reg  [8:0] sp_ra;   wire [14:0] sp_q;
-    orfx_ram #(.AW(13), .DW(8))  mmap  (.clk(clk), .we(map_we),  .wa(map_wa),  .wd(map_wd),  .ra(map_ra),  .rq(map_q));
     orfx_ram #(.AW(9),  .DW(8))  mhash (.clk(clk), .we(hash_we), .wa(hash_wa), .wd(hash_wd), .ra(hash_ra), .rq(hash_q));
     orfx_ram #(.AW(9),  .DW(15)) msp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra(sp_ra),   .rq(sp_q));
     orfx_ram #(.AW(9),  .DW(15)) mcp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra({shown, addr[8:1]}), .rq(cpal_q));
@@ -391,13 +390,12 @@ module orfx_core (
     wire [7:0]  o_new = o_next <= 9'd253 ? o_next[7:0] : 8'd253;
     always_comb begin                                           // the reads: there in the next state
         lbo_ra = o_x;
-        map_ra = lbo_q;
-        pal_ra = o_p[11:0];
+        pal_ra = lbo_q[11:0];
         hash_ra = o_st == O_HC ? o_h + 9'd1 : o_mul[24:16];
         sp_ra = {o_b, hash_q};
     end
     always @(posedge clk) begin
-        map_we <= 1'b0; hash_we <= 1'b0; sp_we <= 1'b0; o_push <= 1'b0;
+        hash_we <= 1'b0; sp_we <= 1'b0; o_push <= 1'b0;
         if (rst) begin o_busy <= 1'b0; o_st <= O_IDLE; o_cleared <= 1'b0; lbo_sel <= 1'b0; o_x <= 9'd0; end
         else case (o_st)
             O_IDLE: begin
@@ -409,19 +407,14 @@ module orfx_core (
                 end
             end
             O_CLR: begin
-                map_we <= 1'b1; map_wa <= o_ccnt; map_wd <= 8'd0;
                 hash_we <= 1'b1; hash_wa <= o_ccnt[8:0]; hash_wd <= 8'd0;
                 o_ccnt <= o_ccnt + 13'd1;
-                if (o_ccnt == 13'h1FFF) begin
+                if (o_ccnt == 13'h01FF) begin
                     o_st <= O_IDLE; o_busy <= 1'b0; o_cleared <= 1'b1; o_next <= 9'd1; o_ovf <= 16'd0;
                 end
             end
             O_RD:  o_st <= O_MAP;                               // lbo_ra = o_x
-            O_MAP: begin o_p <= lbo_q; o_st <= O_CHK; end       // map_ra = the pixel
-            O_CHK: begin
-                if (map_q != 8'd0) begin o_s <= map_q; o_st <= O_EMIT; end
-                else o_st <= O_COL;                             // pal_ra = the pixel
-            end
+            O_MAP: begin o_p <= lbo_q; o_st <= O_COL; end       // pal_ra = the pixel
             O_COL: begin o_c <= o_shd; o_h <= o_mul[24:16]; o_st <= O_H; end   // hash_ra = its hash
             O_H: begin
                 if (hash_q == 8'd0) begin                       // a colour not seen yet this frame
@@ -431,13 +424,12 @@ module orfx_core (
                         o_next <= o_next + 9'd1;
                     end else o_ovf <= o_ovf + 16'd1;
                     o_s <= o_new;
-                    map_we <= 1'b1; map_wa <= o_p; map_wd <= o_new;
                     o_st <= O_EMIT;
                 end else begin o_hv <= hash_q; o_st <= O_HC; end    // sp_ra = that slot
             end
             O_HC: begin
                 if (sp_q == o_c) begin
-                    o_s <= o_hv; map_we <= 1'b1; map_wa <= o_p; map_wd <= o_hv; o_st <= O_EMIT;
+                    o_s <= o_hv; o_st <= O_EMIT;
                 end else begin o_h <= o_h + 9'd1; o_st <= O_H; end  // hash_ra = the next
             end
             O_EMIT: begin
