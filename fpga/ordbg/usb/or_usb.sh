@@ -17,26 +17,29 @@ LOG="or_${RUN}_log.txt"; POLL="or_${RUN}_poll.txt"
 say() { echo "$@" | tee -a "$LOG"; }
 E() { echo "\$ edlink $*" >> "$LOG"; mono edlink.exe "$@" 2>&1 | tee -a "$LOG"; }
 command -v mono > /dev/null || { echo "mono is not installed: sudo apt install mono-runtime"; exit 1; }
-for f in edlink.exe "$ROM" "$CORE" or_dump.py or_poll.py; do [ -f "$f" ] || { echo "missing $f in $(pwd)"; exit 1; }; done
+for f in edlink.exe "$ROM" or_dump.py or_poll.py; do [ -f "$f" ] || { echo "missing $f in $(pwd)"; exit 1; }; done
 PORT=$(ls /dev/ttyACM* /dev/ttyUSB* 2> /dev/null | head -1)
 say "==== $RUN $(date) port: ${PORT:-none found}"
 [ -n "$PORT" ] || { say "no EverDrive on USB (/dev/ttyACM*): is the cable in and the console on?"; exit 1; }
 [ -w "$PORT" ] || { say "no right to open $PORT: run   sudo chmod a+rw $PORT   and start this again"; exit 1; }
-md5sum "$ROM" "$CORE" edlink.exe | tee -a "$LOG"
+HAVECORE=0; [ -f "$CORE" ] && HAVECORE=1
+[ $HAVECORE = 1 ] || say "(no $CORE here: the game runs on the standard mapper, nothing to poll)"
+md5sum "$ROM" edlink.exe $([ $HAVECORE = 1 ] && echo "$CORE") | tee -a "$LOG"
 if [ -f kit.md5 ] && ! md5sum -c --quiet kit.md5 >> "$LOG" 2>&1; then say "*** a kit file differs from kit.md5: stop"; exit 1; fi
 E devinf > /dev/null
 
 if [ "$SECS" != read ]; then
   say "copy the launcher to the SD card (sd:/$SDDIR/$ROM; 14 MB is too big to send with run) ..."
   E cp --src "$ROM" --dst "sd:/$SDDIR/$ROM" > /dev/null
-  say "start it from the card with the debug core ..."
-  OUT=$(E run --file "sd:/$SDDIR/$ROM" --fpga "$CORE")
+  say "start it from the card ..."
+  if [ $HAVECORE = 1 ]; then OUT=$(E run --file "sd:/$SDDIR/$ROM" --fpga "$CORE"); else OUT=$(E run --file "sd:/$SDDIR/$ROM"); fi
   echo "$OUT"
   echo "$OUT" | grep -qi 'ok' || { say "*** edlink did not say ok after run: nothing started (see $LOG)"; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 1; }
 else
   SECS=20
 fi
 
+[ $HAVECORE = 1 ] || { say "started without the core. Done."; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 0; }
 say "poll the core twice a second for $SECS s (stops early on a stall) ..."
 : > "$POLL"
 END=$(( $(date +%s) + SECS ))
