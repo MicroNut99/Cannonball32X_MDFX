@@ -11,8 +11,11 @@ this file holds is in the cart before the disc is read (Jumping Flash CD32X's to
     0x07FFE0   the mark the game checks (port/32x/main_32x.cpp, CB_EDCD): "ORPK", the pack's length, its
                CRC-32 and ~CRC-32 (big-endian)
     0x080000   OUTRUN.PAK (as tools/pack_outrun.py made it), where the game reads it (cart slot 4)
-    0x3E0000   left zero: the debug core's window (fpga/ordbg; the game never reads data there)
-    14 MB:     banks 8-27 (pages 2-6) left zero for later use; banks 28-31 are never in the file (bank 31 is the
+    0x380000   left zero to 0x3FFFFF: the FPGA cores' windows (fpga/orfx: commands 0x380000, the picture
+               0x3C0000; fpga/ordbg: 0x3E0000) - the game never reads data there
+    14 MB:     banks 16+ (the second PSRAM, which the game never maps): the FPGA renderer's own copy of the graphics
+               (fpga/orfx/model/orfx.h): sprites 0x800000 (1 MB), tiles 0x900000 (256 KB), the road 0x940000 (64 KB,
+               2 bits a pixel); the rest of banks 8-27 zero; banks 28-31 are never in the file (bank 31 is the
                EverDrive OS's save bank)
 
 The file is padded to the full size and the header's ROM end (0x1A4) and checksum (0x18E) are set for it. The
@@ -22,7 +25,8 @@ import struct, sys, os, zlib
 
 PACK_AT = 0x080000
 MARK_AT = 0x07FFE0
-DBG_WIN = 0x3E0000
+DBG_WIN = 0x380000                      # the cores' windows start here
+GFX_SPRITES, GFX_TILES, GFX_ROAD = 0x800000, 0x900000, 0x940000
 
 def main():
     if len(sys.argv) not in (4, 5):
@@ -35,18 +39,35 @@ def main():
     if len(rom) > MARK_AT: sys.exit(f'{launcher}: {len(rom)} bytes, over the {MARK_AT} before the mark')
     data = open(pack, 'rb').read()
     if data[:4] != b'OUTR': sys.exit(f'{pack}: not OUTRUN.PAK (no OUTR header)')
-    if PACK_AT + len(data) > DBG_WIN: sys.exit(f'{pack}: {len(data)} bytes, would reach the debug window at 0x{DBG_WIN:06X}')
+    if PACK_AT + len(data) > DBG_WIN: sys.exit(f'{pack}: {len(data)} bytes, would reach the FPGA windows at 0x{DBG_WIN:06X}')
     size = mb << 20
     crc = zlib.crc32(data) & 0xFFFFFFFF
     rom += bytes(size - len(rom))
     rom[MARK_AT:MARK_AT + 16] = b'ORPK' + struct.pack('>III', len(data), crc, crc ^ 0xFFFFFFFF)
     rom[PACK_AT:PACK_AT + len(data)] = data
+    if mb == 14:                        # the FPGA renderer's copy (fpga/orfx): sections 4, 2 and 3 of the pack
+        def sec(n):
+            off, ln = struct.unpack_from('>II', data, 12 + 8 * n)
+            return data[off:off + ln]
+        spr, til, road = sec(4), sec(2), sec(3)
+        if len(spr) != 0x100000 or len(til) != 0x40000 or len(road) < 512 * 512: sys.exit(f'{pack}: unexpected sections')
+        packed = bytearray(0x10000)     # orfx_road_pack: 8 pixels a big-endian word, pixel 0 in bits 15-14
+        for r in range(512):
+            row = road[r * 512:(r + 1) * 512]
+            for w in range(64):
+                v = 0
+                for i in range(8): v = (v << 2) | (row[w * 8 + i] & 3)
+                packed[(r * 64 + w) * 2:(r * 64 + w) * 2 + 2] = struct.pack('>H', v)
+        rom[GFX_SPRITES:GFX_SPRITES + len(spr)] = spr
+        rom[GFX_TILES:GFX_TILES + len(til)] = til
+        rom[GFX_ROAD:GFX_ROAD + len(packed)] = packed
     rom[0x1A0:0x1A8] = struct.pack('>II', 0, size - 1)
     s = sum(struct.unpack('>%dH' % ((len(rom) - 0x200) // 2), bytes(rom[0x200:]))) & 0xFFFF
     rom[0x18E:0x190] = struct.pack('>H', s)
     open(out, 'wb').write(rom)
     print(f'    0x{MARK_AT:06X}  ORPK mark     length {len(data)}, CRC-32 {crc:08X}')
     print(f'    0x{PACK_AT:06X}  OUTRUN.PAK  {len(data):8} bytes (ends 0x{PACK_AT + len(data):06X})')
+    if mb == 14: print(f'    0x{GFX_SPRITES:06X}  the FPGA renderer\'s graphics: sprites, tiles 0x{GFX_TILES:06X}, road 0x{GFX_ROAD:06X}')
     print(f'{os.path.basename(out)}: packed, {len(rom)} bytes ({mb} MB), checksum {s:04X}')
 
 if __name__ == '__main__':

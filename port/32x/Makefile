@@ -19,7 +19,7 @@ SHOBJC = $(SHPREFIX)objcopy
 CC_VER := $(shell $(SHCC) -dumpversion)
 
 LIBPATH = -L$(ROOTDIR)/sh-elf/lib -L$(ROOTDIR)/sh-elf/lib/gcc/sh-elf/$(CC_VER) -L$(ROOTDIR)/sh-elf/sh-elf/lib
-INCPATH = -I. -I$(TOP)/port/include -I$(SRC) -I$(ROOTDIR)/sh-elf/include -I$(ROOTDIR)/sh-elf/sh-elf/include
+INCPATH = -I. -I$(TOP)/port -I$(TOP)/port/include -I$(SRC) -I$(ROOTDIR)/sh-elf/include -I$(ROOTDIR)/sh-elf/sh-elf/include
 
 SHCCFLAGS = -D__32X__ -DCD32X -m2 -mb -O2 -g -c -include stddef.h -std=gnu++11 \
             -fno-rtti -fno-exceptions -fno-threadsafe-statics -fno-use-cxa-atexit \
@@ -41,17 +41,22 @@ endif
 ifdef CB_MENU
 SHCCFLAGS += -DCB_MENU=$(CB_MENU)
 endif
+ifeq ($(CB_FX),1)
+SHCCFLAGS += -DCB_FX=1
+FX_FILES = $(TOP)/port/orfx/orfx_send.cpp
+endif
 SHLDFLAGS = -T $(ROOTDIR)/ldscripts/mars.ld -Wl,-Map=$(BUILD)/output.map -nostdlib
 SHASFLAGS = --big
 LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
 
 FILES_XX = $(wildcard $(SRC)/engine/*.cpp) $(SRC)/trackloader.cpp \
            $(SRC)/hwvideo/hwtiles.cpp $(SRC)/hwvideo/hwsprites.cpp $(SRC)/hwvideo/hwroad.cpp \
-           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp
+           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp \
+           $(FX_FILES)
 
 # crt0 first (ROM header at 0)
 OBJS = $(BUILD)/crt0.o $(addprefix $(BUILD)/, $(notdir $(FILES_XX:%.cpp=%.o)))
-vpath %.cpp $(SRC)/engine $(SRC) $(SRC)/hwvideo $(TOP)/port .
+vpath %.cpp $(SRC)/engine $(SRC) $(SRC)/hwvideo $(TOP)/port $(TOP)/port/orfx .
 
 .PHONY: all clean
 # CB-M1c: the start-up is OpenLara's, unchanged: crt0.s (byte for byte, it includes
@@ -75,7 +80,7 @@ $(TARGET).elf: $(OBJS)
 $(BUILD)/crt0.o: crt0.s
 	$(SHAS) $(SHASFLAGS) -o $@ $<
 
-$(BUILD)/main_32x.o: main_32x.cpp ordbg.h
+$(BUILD)/main_32x.o: main_32x.cpp ordbg.h $(wildcard $(TOP)/port/orfx/*.hpp $(TOP)/fpga/orfx/model/orfx.h)
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
 
 $(BUILD)/%.o: %.cpp

@@ -18,7 +18,7 @@
 
 Video video;
 
-#ifdef CB_FX
+#if defined(CB_FX) && CB_FX
 #include "orfx/orfx_send.hpp"                     /* CB_FX: the FPGA renderer needs to know what changed */
 #define FX_TILE(a) ORFX_MARK_TILE(a)
 #define FX_TEXT(a) ORFX_MARK_TEXT(a)

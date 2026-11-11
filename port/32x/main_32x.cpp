@@ -68,6 +68,17 @@
 #ifndef CB_MENU
 #define CB_MENU 0
 #endif
+/* M6 (11 Nov 2026): CB_FX=1 - the picture is drawn by the FPGA renderer core on the Mega EverDrive PRO
+   (fpga/orfx: mega-pro.rbf beside the launcher). The master runs the game and sends each frame's video state as
+   reads of the core's command window (port/orfx/orfx_send.cpp); the slave copies the finished picture from the
+   cart into the 32X frame buffer. Without the core (another rbf, no rbf, a RAM cart) the SH2s draw as before. */
+#ifndef CB_FX
+#define CB_FX 0
+#endif
+#if CB_FX
+#include "orfx/orfx_send.hpp"
+#include "../../fpga/orfx/model/orfx.h"
+#endif
 #if CB_ORDBG
 #include "ordbg.h"
 #include "main.hpp"                       /* cannonball::state */
@@ -104,6 +115,7 @@ bool g_ordbg = false;
 #if CB_EDCD
 #define MARS_CMD_PARK         0x7A60        /* master -> slave: wait in SDRAM (OpenLara CD32X EDCD's numbers) */
 #define MARS_CMD_PARK_ACK     0x7A61        /* slave -> master: parked; stays while COMM4 holds this */
+#define MARS_CMD_FXCOPY       0x4658        /* slave: copy the FPGA's finished picture into the frame buffer (M6) */
 #define PACK_MARK             0x2207FFE0u   /* tools/or_sdpack.py: "ORPK", length, CRC-32, ~CRC-32 */
 #endif
 #define FRAME_WIDTH           320
@@ -124,6 +136,9 @@ extern "C" void sec_dma1_handler()
 }
 
 FAST static void slave_bands();
+#if CB_FX
+FAST static void slave_fx_copy();
+#endif
 #if CB_EDCD
 /* runs from SDRAM with interrupts masked: spin while (*reg == value) == whileEqual (bounded); ack != 0 is
    written first. OpenLara CD32X EDCD's csSpin (engine/openlara-edsave.patch), the same timings. */
@@ -162,6 +177,10 @@ extern "C" void secondary()
             CacheClear();                   /* see the master's new game state, not old cache lines */
             slave_bands();                  /* bands from the bottom up (M3b) */
         }
+#if CB_FX
+        else if (cmd == MARS_CMD_FXCOPY)
+            slave_fx_copy();
+#endif
         MARS_SYS_COMM4 = 0;
     }
 }
@@ -425,6 +444,71 @@ static void overlay(int row, const char* s)                /* one line of 8x8 te
         }
     }
 }
+
+#if CB_FX
+// --------------------------------------------------------------------- M6: the FPGA renderer (fpga/orfx)
+#define FX_CART(a)    (0x22000000u + (uint32_t)(a))                 /* the cart, cache-through */
+#define FX_STATUS(n)  (*(volatile uint16_t*)FX_CART(ORFX_STATUS + 2 * (n)))
+static bool     g_fx = false;
+static uint32_t gFxToggle;                  /* A17 of the command window: alternates word to word */
+static uint32_t gFxWords;
+static uint16_t gFxPal[256];                /* the shown picture's slot colours (the slave reads them) */
+
+FAST static void fx_put(uint16_t w)         /* one word of the stream: a read of the command window */
+{
+    gFxToggle ^= 0x20000;
+    (void)*(volatile uint16_t*)(FX_CART(ORFX_CMD_BASE) + gFxToggle + ((uint32_t)w << 1));
+    gFxWords++;
+}
+
+static bool fx_idle(int32_t timeoutFrames)  /* the core done drawing (and loading) */
+{
+    int32_t t0 = gFrameIndex;
+    while (FX_STATUS(2) & 3)
+        if (gFrameIndex - t0 > timeoutFrames) return false;
+    return true;
+}
+
+static bool fxInit()                        /* the key; is the core there? then the tile graphics into its SRAM */
+{
+    static const uint16_t key[3] = { 0x0F, 0x58, 0xE1 };
+    for (int i = 0; i < 3; i++) (void)*(volatile uint16_t*)FX_CART(ORFX_KEY0 + 2 * key[i]);
+    if (FX_STATUS(0) != 0x4F52 || FX_STATUS(1) != 0x4658) return false;     /* 'OR' 'FX' */
+    fx_put(ORFX_OP_LOAD);
+    if (!fx_idle(120)) return false;
+    orfx_mark_all();                        /* the first frame sends every memory */
+    return true;
+}
+
+/* slave: the finished picture (320 x 224 bytes, cart PIC_BASE) into the frame buffer, cache line by cache line,
+   and its 256 slot colours */
+FAST static void slave_fx_copy()
+{
+    CacheClear();                           /* a new picture behind the same addresses */
+    const uint32_t* src = (const uint32_t*)(0x02000000u + ORFX_PIC_BASE);
+    for (int y = 0; y < S16_HEIGHT; y++)
+    {
+        volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
+        for (int x = 0; x < S16_WIDTH / 4; x += 4, src += 4)
+        {
+            uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
+            dst[x] = a; dst[x + 1] = b; dst[x + 2] = c; dst[x + 3] = d;
+        }
+    }
+    const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
+    uint16_t* q = UNCACHED(&gFxPal[0]);
+    for (int i = 0; i < 256; i++) q[i] = p[i];
+}
+
+static void fx_palette_to_cram()
+{
+    volatile uint16_t* cram = &MARS_CRAM;
+    const uint16_t* q = UNCACHED(&gFxPal[0]);
+    for (int i = ORFX_SLOT_FIRST; i <= ORFX_SLOT_LAST; i++) cram[i] = q[i];
+    cram[SLOT_TEXT] = 0x7FFF;
+    cram[SLOT_TEXT_BG] = 0x0400;
+}
+#endif
 
 #if CB_EDCD
 // --------------------------------------------------------------------- EDCD-1: the pack from the SD card
@@ -819,6 +903,10 @@ int main()
     CD_STATE((uint16_t)(0x4B30 | (gSfxCount & 15)));        /* 4B3n: n effects loaded (4B30: none) */
 #endif
 
+#if CB_FX
+    g_fx = fxInit();                                        /* the FPGA renderer core (fpga/orfx)? */
+    CD_STATE(g_fx ? 0x4B60 : 0x4B6F);                       /* 4B60: it draws; 4B6F: no core, the SH2s draw */
+#endif
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);
 
@@ -837,6 +925,12 @@ int main()
     int32_t waitShow = 0;
     cd32x_clock = now;
     bool useSlave = true, slaveFailed = false;      /* Y on a 6-button pad: slave on/off */
+#if CB_FX
+    int32_t fxBuf = 0, fxDrawn = -1;                /* the buffer the next GO draws into; the last one drawn */
+    bool fxShown = false;                           /* the slave copied a picture into the back buffer */
+    uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
+    int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
+#endif
 
     uint16_t pad = 0, padOld = 0;
     bool showStatus = true;
@@ -908,6 +1002,92 @@ int main()
             lastTick = gFrameIndex;         /* the game goes on from where it stopped */
             secFrame = gFrameIndex; pictures = 0;
             padOld = SEGA_CTRL_START;
+        }
+#endif
+#if CB_FX
+        if (g_fx)                           /* M6: the FPGA draws; the slave copies; the master sends */
+        {
+            uint32_t t1 = now();
+            bool ok = fx_idle(30);          /* the picture sent last time is drawn */
+            uint32_t t2 = now();
+            for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}   /* the slave's copy is done */
+            uint32_t t3 = now();
+            if (!ok || MARS_SYS_COMM4 != 0)
+            {
+                CD_STATE((uint16_t)(ok ? 0x4B6D : 0x4B6E));   /* 4B6E: the core stopped; 4B6D: the slave did */
+                if (MARS_SYS_COMM4 != 0) { useSlave = false; slaveFailed = true; }
+                g_fx = false;               /* the SH2s draw from now on */
+                CacheClear();
+                continue;
+            }
+            fxWaitSum += t2 - t1; fxCopySum += t3 - t2;
+            if (fxShown)                    /* the copied picture: the status lines on it, then show it */
+            {
+                if (showStatus)
+                {
+                    char b[41], *p = putStr(b, "FPS"); p = putDec(p, fps, 3);
+                    p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
+                    p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 6);
+                    *p = 0;
+                    overlay(27, b);
+                    p = putStr(b, "SEND"); p = putMs(p, fxSendShow);
+                    p = putStr(p, " W.FPGA"); p = putMs(p, fxWaitShow);
+                    p = putStr(p, " W.COPY"); p = putMs(p, fxCopyShow);
+                    *p = 0;
+                    overlay(26, b);
+                }
+#if CB_ORDBG
+                if (showPanel) drawPanel(fps);
+#endif
+                pageFlip();
+                pageWait();
+                fx_palette_to_cram();
+                pictures++;
+#if CB_ORDBG
+                ordbg_frame();
+#endif
+            }
+            if (fxDrawn >= 0)               /* the picture just drawn: the console reads it; the slave copies it */
+            {
+                fx_put((uint16_t)(ORFX_OP_SHOW | fxDrawn));
+                MARS_SYS_COMM4 = MARS_CMD_FXCOPY;
+                fxShown = true;
+            }
+            uint32_t t4 = now();
+            gFxWords = 0;
+            orfx_send_frame(fx_put, fxBuf); /* this frame's video state, then GO: the core draws it now */
+            fxDrawn = fxBuf; fxBuf ^= 1;
+            fxSendSum += now() - t4; fxWordsSum += gFxWords;
+            drawSum += now() - t1; drawN++;
+            if (gFrameIndex - secFrame >= vsync)
+            {
+                uint32_t dn = drawN ? drawN : 1;
+                secFrame += vsync;
+                fps = pictures; pictures = 0;
+                tickShow = tenthsMs(tickSum / (tickN ? tickN : 1));
+                drawShow = tenthsMs(drawSum / dn);
+                fxSendShow = tenthsMs(fxSendSum / dn); fxWaitShow = tenthsMs(fxWaitSum / dn);
+                fxCopyShow = tenthsMs(fxCopySum / dn); fxWordsShow = (int32_t)(fxWordsSum / dn);
+                fxSendSum = fxWaitSum = fxCopySum = fxWordsSum = 0;
+                tickSum = drawSum = tickN = drawN = 0;
+#if CB_ORDBG
+                if (g_ordbg)                /* PR = send, BG = wait for the core, TL = wait for the copy (0.1 ms),
+                                               RD = words a frame, FLAGS bit 2 = the FPGA draws */
+                {
+                    ordbg_val(ORDBG_V_FPS, (uint16_t)fps);
+                    ordbg_val(ORDBG_V_LOGIC, (uint16_t)tickShow);
+                    ordbg_val(ORDBG_V_DRAW, (uint16_t)drawShow);
+                    ordbg_val(ORDBG_V_PR, (uint16_t)fxSendShow);
+                    ordbg_val(ORDBG_V_PR + 1, (uint16_t)fxWaitShow);
+                    ordbg_val(ORDBG_V_PR + 2, (uint16_t)fxCopyShow);
+                    ordbg_val(ORDBG_V_PR + 3, (uint16_t)fxWordsShow);
+                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0)));
+                    ordbg_val(ORDBG_V_PAD, pad);
+                    ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);
+                }
+#endif
+            }
+            continue;
         }
 #endif
         uint32_t t1 = now();

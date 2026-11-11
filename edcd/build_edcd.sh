@@ -61,9 +61,9 @@ else
   echo "    no g++ or ffmpeg: no effects"
 fi
 
-echo "==> 2. the program (CB_EDCD=1 CB_ORDBG=$ORDBG CB_MUSIC=$CB_MUSIC CB_SFX=$CB_SFX CB_MENU=${CB_MENU:-1})"
+echo "==> 2. the program (CB_EDCD=1 CB_ORDBG=$ORDBG CB_MUSIC=$CB_MUSIC CB_SFX=$CB_SFX CB_MENU=${CB_MENU:-1} CB_FX=${CB_FX:-1})"
 make -C "$HERE/port/32x" clean > /dev/null
-make -C "$HERE/port/32x" ROOTDIR="$ROOTDIR" CB_EDCD=1 CB_ORDBG="$ORDBG" CB_MUSIC="$CB_MUSIC" CB_SFX="$CB_SFX" CB_MENU="${CB_MENU:-1}" > "$HERE/port/32x/edcd_build.log" 2>&1 \
+make -C "$HERE/port/32x" ROOTDIR="$ROOTDIR" CB_EDCD=1 CB_ORDBG="$ORDBG" CB_MUSIC="$CB_MUSIC" CB_SFX="$CB_SFX" CB_MENU="${CB_MENU:-1}" CB_FX="${CB_FX:-1}" > "$HERE/port/32x/edcd_build.log" 2>&1 \
   || { tail -20 "$HERE/port/32x/edcd_build.log"; echo "*** the program did not build"; exit 1; }
 grep -a -q "CHECKING OUTRUN.PAK FROM THE SD CARD" "$HERE/port/32x/Cannonball.32x" || { echo "*** the program has no EDCD part - stopping"; exit 1; }
 
