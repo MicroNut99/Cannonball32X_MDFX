@@ -26,7 +26,7 @@ HAVECORE=0; [ -f "$CORE" ] && HAVECORE=1
 [ $HAVECORE = 1 ] || say "(no $CORE here: the game runs on the standard mapper, nothing to poll)"
 md5sum "$ROM" edlink.exe $([ $HAVECORE = 1 ] && echo "$CORE") | tee -a "$LOG"
 if [ -f kit.md5 ] && ! md5sum -c --quiet kit.md5 >> "$LOG" 2>&1; then say "*** a kit file differs from kit.md5: stop"; exit 1; fi
-E devinf > /dev/null
+E devinf > /dev/null   # (devinf times out while the menu runs: harmless)
 
 if [ "$SECS" != read ]; then
   say "copy the launcher to the SD card (sd:/$SDDIR/$ROM; 14 MB is too big to send with run) ..."
@@ -41,18 +41,21 @@ fi
 
 [ $HAVECORE = 1 ] || { say "started without the core. Done."; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 0; }
 say "poll the core twice a second for $SECS s (stops early on a stall) ..."
-: > "$POLL"
+: > "$POLL"; : > "$LOG.edlink"
 END=$(( $(date +%s) + SECS ))
 while [ "$(date +%s)" -lt "$END" ]; do
-  LINE=$(mono edlink.exe memrd --addr 0x1830000 --len 0x60 --file - 2>> "$LOG" | python3 or_poll.py)
+  rm -f .or_poll.bin
+  mono edlink.exe memrd --addr 0x1830000 --len 0x60 --file .or_poll.bin >> "$LOG.edlink" 2>&1
+  LINE=$(python3 or_poll.py .or_poll.bin)
   echo "$(date +%T.%N | cut -c1-12) $LINE" | tee -a "$POLL"
   case "$LINE" in *STALL*) say "stall seen: stop polling"; break;; esac
-  sleep 0.5
+  sleep 0.2
 done
 
+rm -f .or_poll.bin -   # (edlink's memrd --file - made a file named "-" in V1 of this script)
 say "dump the core (4 KB at 0x1830000) and the start of the cart (64 KB) ..."
 E memrd --addr 0x1830000 --len 0x1000 --file "or_${RUN}_core.bin" > /dev/null
 E memrd --addr 0x0000000 --len 0x10000 --file "or_${RUN}_cart0.bin" > /dev/null
 python3 or_dump.py "or_${RUN}_core.bin" | tee "or_${RUN}_report.txt"
-zip -q -j "or_${RUN}_out.zip" "$LOG" "$POLL" "or_${RUN}_report.txt" "or_${RUN}_core.bin" \
+zip -q -j "or_${RUN}_out.zip" "$LOG" "$LOG.edlink" "$POLL" "or_${RUN}_report.txt" "or_${RUN}_core.bin" \
   && say "Done. Send Claude or_${RUN}_out.zip" || say "Done. Zip the or_${RUN}_* files and send them to Claude"

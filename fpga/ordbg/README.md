@@ -65,4 +65,9 @@ Without the file (or on a plain EverDrive, or a RAM cart) the game runs the same
 - **ares** (`ares/ordbg-model.patch` on ares_android `ad6131d`, `git apply` it - not pushed to ares_android: the
   same registers and commands as a C++ model, chosen by `mega-pro.rbf.ares` = `ordbg` beside the rbf): the game finds the core, posts its codes, marks its frames, the X panel reads it.
   ares answers at once and its time is the VDP's lines: it says nothing about the bus.
-- **Not yet:** Quartus (the fit and timing come from the owner's PC) and the console.
+- **Quartus** (owner's PC, 25.1 Lite): 4,889 LEs (32 %), the rings in M9K, every slack positive; rbf md5 `40ce7fb9…`.
+- **Console, run1** (Mega EverDrive PRO, USB from Linux, V2 launcher from `sd:`): the core answered the game and the
+  MCU (`ORDB`, status A009); the pack from the SD card, CRC right, 12 effects loaded, the game loop at 22 s, then
+  95 s of attract mode with no stall: 548 frames, 6 FPS (114-436 ms a picture; draw 118 ms, logic 18 ms; sprites
+  43 ms and tiles 32 ms the biggest stages). The live poll read nothing: edlink's `memrd --file -` does not write to
+  stdout (it printed its banner, `EF BB BF`): the script now reads into a file.
