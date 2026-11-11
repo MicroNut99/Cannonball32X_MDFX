@@ -135,7 +135,7 @@ module ordbg_core #(
         if (map_rst & !mr_d) n_maprst <= n_maprst + 8'd1;
         if (sys_rst & !sr_d) n_sysrst <= n_sysrst + 8'd1;
         if (rst | clear) begin
-            n_rd <= 0; n_wr <= 0; gap_max <= 0; n_area <= 0; n_regs <= 0; n_frames <= 0; f_last <= 0;
+            n_rd <= 0; n_wr <= 0; n_area <= 0; n_regs <= 0; n_frames <= 0; f_last <= 0;
             f_min <= 16'hFFFF; f_max <= 0; stalls <= 0; stall_max <= 0; n_posts <= 0; last_code <= 0;
             framed <= 1'b0; auto_frozen <= 1'b0;
             for (i = 0; i < 8; i = i + 1) n_win[i] <= 0;
@@ -182,7 +182,7 @@ module ordbg_core #(
     end
     // gaps between console accesses (clocks, saturating) and the times since (ms, saturating)
     always @(posedge clk) begin
-        if (rst | clear) begin gap <= 0; since_rd <= 0; since_frame <= 0; f_div <= 0; f_cur <= 0; cur_stall <= 0; end
+        if (rst | clear) begin gap <= 0; gap_max <= 0; since_rd <= 0; since_frame <= 0; f_div <= 0; f_cur <= 0; cur_stall <= 0; end
         else begin
             if (acc_go) begin
                 if (gap > gap_max) gap_max <= gap;
