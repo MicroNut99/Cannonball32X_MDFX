@@ -45,7 +45,7 @@ say "poll the core twice a second for $SECS s (stops early on a stall) ..."
 END=$(( $(date +%s) + SECS ))
 while [ "$(date +%s)" -lt "$END" ]; do
   rm -f .or_poll.bin
-  mono edlink.exe memrd --addr 0x1830000 --len 0x60 --file .or_poll.bin >> "$LOG.edlink" 2>&1
+  mono edlink.exe memrd --addr 0x1830000 --len 0xC0 --file .or_poll.bin >> "$LOG.edlink" 2>&1
   LINE=$(python3 or_poll.py .or_poll.bin)
   echo "$(date +%T.%N | cut -c1-12) $LINE" | tee -a "$POLL"
   case "$LINE" in *STALL*) say "stall seen: stop polling"; break;; esac

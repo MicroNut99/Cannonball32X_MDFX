@@ -51,6 +51,7 @@ module map_orfx(
     wire [39:0] banks = {bank[7], bank[6], bank[5], bank[4], bank[3], bank[2], bank[1], bank[0]};
 
 //************************************************************************************* the recorder
+    wire [255:0] fx_dbg;                    // the renderer's 16 state words, for the MCU (registers 80-95)
     wire        dbg_on, dbg_rd;
     wire [15:0] dbg_q;
     wire [7:0]  dbg_pi;
@@ -72,6 +73,7 @@ module map_orfx(
         .on(dbg_on),
         .area_rd(dbg_rd),
         .q(dbg_q),
+        .fx_dbg(fx_dbg),
         .pi_addr(mai.pi.addr[15:0]),
         .pi_q(dbg_pi)
     );
@@ -109,7 +111,8 @@ module map_orfx(
         .sram_do(mai.sram_do),
         .st_frames(fx_frames),
         .st_time(fx_time),
-        .st_busy(fx_busy)
+        .st_busy(fx_busy),
+        .dbg(fx_dbg)
     );
 
 //************************************************************************************* the outputs

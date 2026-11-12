@@ -7,7 +7,7 @@ try:
     d = open(sys.argv[1], 'rb').read()
 except (IndexError, OSError):
     d = b''
-if len(d) < 0x60:
+if len(d) < 0xC0:
     print('no data (%d bytes): edlink did not read the core (see the .edlink log)' % len(d)); sys.exit(0)
 r = lambda n: struct.unpack('>H', d[2 * n:2 * n + 2])[0]
 r32 = lambda n: r(n) << 16 | r(n + 1)
@@ -17,3 +17,11 @@ st = r(3)
 print('st %04X %s up %7.1fs  frames %6d last %6.1fms since %5dms  stalls %d  posts %d last %04X  rd %08X wr %08X%s' % (
     st, 'ON ' if st & 1 else 'off', r32(4) / 1000.0, r32(26), r(28) * 0.02, r(31), r(33), r(35), r(36), r32(6), r32(20),
     '  STALL' if st & 4 else ''))
+fx = [r(80 + i) for i in range(16)]
+if fx[15] & 0x8000:                   # the renderer is on: its own counters (registers 80-95)
+    print('    FPGA: frames %d  words %d (twice %d, gaps %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '
+          'SRAM wr %d rd %d  PSRAM rd %d  console pic reads %d  flags %04X  slots %d' % (
+          fx[1], fx[2], fx[3], fx[4], fx[8], fx[9], fx[14], fx[5] >> 8, fx[5] & 255, fx[7], fx[11], fx[12], fx[13],
+          fx[10], fx[6], fx[15] & 255))
+else:
+    print('    FPGA: renderer off (%04X)' % fx[15])

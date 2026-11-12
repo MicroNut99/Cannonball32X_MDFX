@@ -49,6 +49,7 @@ module ordbg_core #(
     output            area_rd,      // the console reads the window now (pins)
     output reg [15:0] q,            // its word (valid with area_rd)
     // the MCU
+    input      [255:0] fx_dbg,      // 16 words from the renderer core (fpga/orfx), registers 80-95 (0 without it)
     input      [15:0] pi_addr,
     output reg [7:0]  pi_q
 );
@@ -274,6 +275,8 @@ module ordbg_core #(
             7'd55: reg_word = n_win[7];
             7'd64, 7'd65, 7'd66, 7'd67, 7'd68, 7'd69, 7'd70, 7'd71,
             7'd72, 7'd73, 7'd74, 7'd75, 7'd76, 7'd77, 7'd78, 7'd79: reg_word = val[w[3:0]];
+            7'd80, 7'd81, 7'd82, 7'd83, 7'd84, 7'd85, 7'd86, 7'd87,
+            7'd88, 7'd89, 7'd90, 7'd91, 7'd92, 7'd93, 7'd94, 7'd95: reg_word = fx_dbg[16 * w[3:0] +: 16];
             default: reg_word = 16'h0000;
         endcase
     endfunction

@@ -56,6 +56,15 @@ def main():
     ms20 = lambda u: u * 0.02
     print('frames marked     %d   last %.2f ms  min %.2f  max %.2f   since the last %d ms' % (fr, ms20(r(28)), ms20(r(29)) if r(29) != 0xFFFF else 0, ms20(r(30)), r(31)))
     print('stalls (no frame for 2 s) %d   the longest %d ms' % (r(33), r(34)))
+    fx = [r(80 + i) for i in range(16)]
+    print('the renderer core (fpga/orfx, registers 80-95): %s' % ('ON' if fx[15] & 0x8000 else 'off (%04X)' % fx[15]))
+    if fx[15] & 0x8000:
+        print('  status %04X  frames drawn %d  words taken %d (read twice %d, gaps %d)  GO %d  SHOW %d  lines out %d'
+              % (fx[0], fx[1], fx[2], fx[3], fx[4], fx[8], fx[9], fx[14]))
+        print('  renderer state %d at line %d  flags %04X  queue %d  SRAM written %d read %d  PSRAM read %d  '
+              'console picture reads %d  shown %d  slots next %d' % (fx[5] >> 8, fx[5] & 255, fx[6], fx[7], fx[11],
+              fx[12], fx[13], fx[10], (fx[15] >> 14) & 1, fx[15] & 255))
+        print('  (counters are 16-bit and wrap; flags: e_st o_st sf_ph p_busy sc_busy sc_pend wq_full rendering d_busy o_busy go_req sel_pend)')
     names = VALUES_FX if r(64 + 12) & 4 else VALUES
     print('values: ' + '  '.join('%s=%d' % (names[i], r(64 + i)) for i in range(16)))
     n, pi = r(35), r(37)

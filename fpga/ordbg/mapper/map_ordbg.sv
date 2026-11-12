@@ -68,6 +68,7 @@ module map_ordbg(
         .on(dbg_on),
         .area_rd(dbg_rd),
         .q(dbg_q),
+        .fx_dbg(256'd0),
         .pi_addr(mai.pi.addr[15:0]),
         .pi_q(dbg_pi)
     );

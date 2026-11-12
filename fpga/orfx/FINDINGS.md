@@ -73,6 +73,19 @@ The log of what was found while making OutRun CD32X's FPGA renderer, newest last
   not reach the launcher - the FPGA was running no working design (neither the core nor krikzz's mapper). Open:
   run 4's kit again decides between "the V5 core does not start / stops the bus" and "the cart was in a bad state".
 
+- **Run 5 was the cart's state, not the core**: run 6 (the same kit 6, V5 core e3352ae4, after a power-off) came
+  up. The game found the core (`4B60` at 23.0 s) and stayed on it the whole run: 15 FPS, no fallback, no word read
+  twice, no gap; game logic 18.9 ms a tick, the stream 15.8 ms a frame (2,082 words: 7.6 us a word - slow), never
+  a wait for the core or the copy. **But the screen was mostly black and frozen (the music played)**, and the core's
+  "last frame time" read 0 all run: either the core never drew a frame, or the console's reads of the status words
+  past the first two (and so of the colours) come back 0. The console's own reads cannot tell these apart.
+- So the core's state now goes to the debug core by wire: registers 80-95, which the MCU reads over USB (edlink
+  memrd 0x1830000 + 0xA0) without the console: frames drawn, words taken / twice / gaps, GO and SHOW done, lines
+  out, the renderer's state and line, the queue, SRAM words written and read, PSRAM words read, the console's
+  picture reads. `or_poll.py` prints them every poll ("FPGA: ..."), `or_dump.py` in the report.
+- Lesson for any core: **give the MCU a view of the core's internals from the start**. A protocol that only the
+  console can query is blind exactly when the console's reads are what fails.
+
 ## ares: traps and faults (ares_android, `fpga/orfx/ares-orfx-model.patch`; the board's `orfx/orfx_board.h`)
 
 ares answers every read at once and has no address glitches: **a green ares run is never a console pass**. So the
@@ -104,7 +117,7 @@ SH2s draw.
 
 ## To do (in order)
 
-1. Run 5: why the V5 core does not start (the owner's screen; run 4's kit again).
+1. Run 7 (kit 7: the same V5 disc, the core with registers 80-95): where the picture is lost.
 2. Recovery from a lost word: the game reads the gap count after each frame and, on a gap, marks every memory
    dirty and resends (the core then needs a resync command that empties its queue).
 3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).

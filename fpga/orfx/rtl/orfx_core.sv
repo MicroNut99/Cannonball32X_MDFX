@@ -73,7 +73,8 @@ module orfx_core (
     // for the debug core / the testbench
     output     [15:0] st_frames,
     output     [15:0] st_time,          // the last frame's time, 20 us units
-    output            st_busy
+    output            st_busy,
+    output    [255:0] dbg               // 16 words for the debug core (the MCU reads them over USB): see the end
 );
 
 //------------------------------------------------------------------------------------- the bus, synchronised
@@ -942,4 +943,39 @@ module orfx_core (
                 default: q = {10'd0, wq_n};
             endcase
     end
+//------------------------------------------------------------------------------------- the MCU's view (debug core
+// registers 80-95, edlink memrd 0x1830000 + 0xA0): what the console's reads cannot show when they are what fails
+    reg [15:0] n_go, n_show, n_picrd, n_swr, n_srd, n_prd, n_lines;
+    reg        pic_d;
+    always @(posedge clk) begin
+        pic_d <= s_ff[0];
+        if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; end
+        else begin
+            if (go_req) n_go <= n_go + 16'd1;
+            if (e_st == E_RUN & data_left == 12'd0 & !sel_pend & e_w[15:12] == 4'h4) n_show <= n_show + 16'd1;
+            if (s_ff[0] & !pic_d) n_picrd <= n_picrd + 16'd1;
+            if (sc_busy & sc_wr & sc_cnt == 3'd4 & !(sc_hit | con_s)) n_swr <= n_swr + 16'd1;
+            if (sr_vld) n_srd <= n_srd + 16'd1;
+            if (p_vld) n_prd <= n_prd + 16'd1;
+            if (o_go) n_lines <= n_lines + 16'd1;
+        end
+    end
+    assign dbg = {
+        {on_r, shown, kstep, 4'd0, o_next[7:0]},                                        // 15
+        n_lines,                                                                        // 14
+        n_prd,                                                                          // 13: PSRAM words read
+        n_srd,                                                                          // 12: SRAM words read
+        n_swr,                                                                          // 11: SRAM words written
+        n_picrd,                                                                        // 10: console picture reads
+        n_show,                                                                         // 9
+        n_go,                                                                           // 8
+        {5'd0, q_n},                                                                    // 7
+        {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req, sel_pend, 1'b0}, // 6
+        {1'b0, r_st, y},                                                                // 5
+        n_gap,                                                                          // 4
+        n_dup,                                                                          // 3
+        n_taken,                                                                        // 2
+        frames,                                                                         // 1
+        status                                                                          // 0
+    };
 endmodule
