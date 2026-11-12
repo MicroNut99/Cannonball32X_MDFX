@@ -1,5 +1,6 @@
 /* orfx_send.cpp - see orfx_send.hpp. Based on Cannonball (Copyright Chris White): see cannonball/docs/license.txt. */
 #include <string.h>
+#include <stdint.h>
 #include "orfx_send.hpp"
 #include "../../fpga/orfx/model/orfx.h"
 #include "video.hpp"
@@ -23,6 +24,7 @@ struct OrfxAccess                                  /* friend of hwtiles, hwsprit
 
 /* ---- the words: a unit is SYNC, words, CHECK (their sum, their count) ---- */
 static void (*put_)(uint32_t);
+static uint32_t (*putn_)(const uint16_t*, uint32_t);   /* n words in a row; returns their sum (the platform's fast loop) */
 static bool (*state_)(OrfxState*);
 static uint16_t sum, cnt;                  /* the words since the last CHECK: their sum, how many */
 static void out(uint16_t w) { sum = (uint16_t)(sum + w); cnt++; put_(w); }
@@ -43,7 +45,7 @@ static void block(int m, uint32_t addr, const uint16_t* src, uint32_t n)   /* SE
     {
         uint32_t k = n > 4095 ? 4095 : n;
         out((uint16_t)(ORFX_OP_DATA | k));
-        for (uint32_t i = 0; i < k; i++) out(src[i]);
+        sum = (uint16_t)(sum + putn_(src, k)); cnt = (uint16_t)(cnt + k);
         src += k; n -= k;
         orfx_stats.words += k;
     }
@@ -53,6 +55,9 @@ static void block(int m, uint32_t addr, const uint16_t* src, uint32_t n)   /* SE
 static uint16_t wbuf[0x200];
 static void block_bytes(int m, uint32_t waddr, const uint8_t* src, uint32_t nwords)
 {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (!((uintptr_t)src & 1)) { block(m, waddr, (const uint16_t*)src, nwords); return; }   /* (the SH2: as it lies) */
+#endif
     while (nwords)
     {
         uint32_t k = nwords > 0x200 ? 0x200 : nwords;
@@ -64,9 +69,16 @@ static void block_bytes(int m, uint32_t waddr, const uint8_t* src, uint32_t nwor
 
 /* ---- the core's verdict on a unit (its status after it, once idle) ---- */
 static uint16_t v_chk, v_fr;
-void orfx_bind(void (*put)(uint32_t), bool (*state)(OrfxState*))
+static uint32_t putn_slow(const uint16_t* w, uint32_t n)
 {
-    put_ = put; state_ = state;
+    uint32_t t = 0;
+    for (uint32_t i = 0; i < n; i++) { t += w[i]; put_(w[i]); }
+    return t;
+}
+
+void orfx_bind(void (*put)(uint32_t), uint32_t (*putn)(const uint16_t*, uint32_t), bool (*state)(OrfxState*))
+{
+    put_ = put; putn_ = putn ? putn : putn_slow; state_ = state;
     OrfxState s;
     if (state(&s)) { v_chk = s.checks; v_fr = s.frames; }
 }
@@ -147,6 +159,7 @@ static uint32_t runs(uint32_t* bits, int nblocks, int per, int m, const uint8_t*
     uint32_t total = 0;
     for (int k = 0; k < nblocks; )
     {
+        if (!bits[k >> 5]) { k = (k | 31) + 1; continue; }      /* (32 clean blocks at once) */
         if (!(bits[k >> 5] & (1u << (k & 31)))) { k++; continue; }
         int e = k;
         while (e < nblocks && (bits[e >> 5] & (1u << (e & 31)))) e++;

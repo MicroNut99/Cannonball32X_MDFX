@@ -35,7 +35,9 @@ static int SAMPLE = 3, CYC = 17;
 static uint32_t rng = 1;
 static uint32_t rnd() { rng = rng * 1103515245u + 12345u; return rng >> 8; }
 
-static uint32_t sram_word() { return (top->pic_rd ? top->pic_addr : top->s_addr) >> 1 & 0x3ffff; }
+static bool pin_we = false; static uint32_t pin_addr = 0; static unsigned sram_viol = 0;
+static uint32_t sram_word() { return (top->pic_sel ? top->pic_addr : top->s_addr) >> 1 & 0x3ffff; }   // map_orfx.sv's multiplexer
+static bool sram_we() { return !top->pic_sel && top->s_wen && (top->s_we_lo || top->s_we_hi); }
 
 // the memories, from the core's outputs (the wrapper's multiplexer as map_orfx.sv has it)
 static void mem_eval()
@@ -52,8 +54,16 @@ static void tick()
     if (pa == ps_addr_last) ps_steady++; else { ps_steady = 0; ps_addr_last = pa; }
     top->clk = 0; mem_eval(); top->eval();
     mem_eval(); top->eval();
-    // the SRAM writes (WE from the core when the console is not on the SRAM)
-    if (!top->pic_rd && (top->s_we_lo || top->s_we_hi)) {
+    // TRAP (the SRAM's pins): the address must not change in the clock before, during or after a clock with WE.
+    // A real SRAM writes wherever the address goes while WE is on: run 10's stray tiles and specks on the console.
+    {
+        bool we = sram_we();
+        uint32_t a = sram_word();
+        if ((we || pin_we) && a != pin_addr) { if (sram_viol++ < 5) printf("TRAP SRAM: the address changed %s WE (clock %llu)\n", we ? (pin_we ? "during" : "into") : "at the end of", (unsigned long long)clocks); }
+        pin_we = we; pin_addr = a;
+    }
+    // the SRAM writes
+    if (sram_we()) {
         uint32_t w = top->s_addr >> 1 & 0x3ffff;
         uint16_t old = sram[w], d = top->s_di;
         sram[w] = (uint16_t)((top->s_we_hi ? d & 0xff00 : old & 0xff00) | (top->s_we_lo ? d & 0xff : old & 0xff));
@@ -79,6 +89,7 @@ static uint16_t con_read(uint32_t a, bool hold)
 }
 static void con_idle(int n) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; for (int i = 0; i < n; i++) tick(); }
 
+static uint32_t copy_done_at = 0;
 static uint32_t tog = 0;
 static uint16_t key = 0;
 static int dropped = 0;
@@ -172,9 +183,25 @@ int main(int argc, char** argv)
             con_idle(4);
             uint64_t t0 = clocks;
             int guard = 0;
+            // COPY=G: as the slave SH2 copies the shown picture while the core draws - cache lines of 8 words back to
+            // back (/OE low), G clocks between them (its 4 writes to the frame buffer), the whole picture once
+            int copy_gap = getenv("COPY") ? atoi(getenv("COPY")) : 0;
+            uint32_t copy_at = 0;
+            while (copy_gap && go && copy_at < 35840 && (status() & 1)) {
+                for (int k = 0; k < 8; k++) con_read(ORFX_PIC_BASE + (copy_at + k) * 2, k < 7);
+                copy_at += 8;
+                con_idle(copy_gap);
+            }
+            if (copy_gap && go) copy_done_at = copy_at;
             while (status() & 1) {              // (the core draws; the console reads the shown picture now and then)
                 if (getenv("PROFILE")) prof();
                 for (int k = 0; k < 40; k++) {
+                    if (getenv("STRAY") && rnd() % 5 == 0) {    // the console reads its ROM, /OE low, and its address
+                        top->ce_lo_n = 0; top->oe_n = 0;        // passes through the picture's range for 1-2 clocks
+                        top->addr = 0x100000 + (rnd() & 0xffffe); for (int n = 1 + rnd() % 6; n; n--) tick();
+                        top->addr = ORFX_PIC_BASE + (rnd() % 35840) * 2; for (int n = 1 + rnd() % 2; n; n--) tick();
+                        top->addr = 0x100000 + (rnd() & 0xffffe); for (int n = 1 + rnd() % 6; n; n--) tick();
+                    }
                     if (go && getenv("NOCON") == 0 && rnd() % 3 == 0) con_read(ORFX_PIC_BASE + (rnd() % 35840) * 2, rnd() & 1);
                     else con_idle(1 + rnd() % 20);
                 }
@@ -193,6 +220,7 @@ int main(int argc, char** argv)
         if (!go) continue;
         int buf = u.back() & 1;
         sum += dt; if (dt > worst) worst = dt;
+        if (getenv("COPY")) printf("frame %4d: drawn in %.2f ms; the copy had done %u of 35840 words\n", frame, dt / 50000.0, copy_done_at);
         // the picture, from the SRAM model
         uint32_t base = buf ? 0x10000 : 0;
         int diffs = 0, first = -1;
@@ -241,7 +269,8 @@ int main(int argc, char** argv)
     }
     printf("the core: %u words taken, %u read twice (dropped), %u units wrong (%d words dropped on purpose), %d units sent again\n",
            con_read(ORFX_STATUS + 26, false), con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false), dropped, retries);
-    printf("%s\n", bad ? "FAIL" : "PASS");
+    printf("SRAM pin traps (the address changing around WE): %u\n", sram_viol);
+    printf("%s\n", (bad || sram_viol) ? "FAIL" : "PASS");
     delete top;
     return bad ? 2 : 0;
 }

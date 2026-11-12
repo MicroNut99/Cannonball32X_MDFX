@@ -17,6 +17,11 @@ st = r(3)
 print('st %04X %s up %7.1fs  frames %6d last %6.1fms since %5dms  stalls %d  posts %d last %04X  rd %08X wr %08X%s' % (
     st, 'ON ' if st & 1 else 'off', r32(4) / 1000.0, r32(26), r(28) * 0.02, r(31), r(33), r(35), r(36), r32(6), r32(20),
     '  STALL' if st & 4 else ''))
+v = [r(64 + i) for i in range(16)]
+if v[12] & 4:                         # the game's own figures of the last second (the FPGA draws): 0.1 ms units
+    print('    game: FPS %d  logic %.1f ms  send %.1f ms  wait FPGA %.1f  wait copy %.1f  words %d  core %.1f ms  '
+          'units again %d  not drawn %d  pipe %d  state %d' % (v[0], v[1] / 10.0, v[3] / 10.0, v[4] / 10.0, v[5] / 10.0,
+          v[6], v[9] * 0.02, v[10], v[11], v[12] >> 4 & 3, v[15]))
 fx = [r(80 + i) for i in range(16)]
 if fx[15] & 0x8000:                   # the renderer is on: its own counters (registers 80-95)
     print('    FPGA: frames %d  words %d (twice %d, units wrong %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '

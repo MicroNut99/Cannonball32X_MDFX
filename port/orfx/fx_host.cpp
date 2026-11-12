@@ -143,7 +143,7 @@ int main(int argc, char** argv)
             if (!strncmp(p, "gap", 3)) f_gap = v; else if (!strncmp(p, "pair", 4)) f_pair = v; else if (!strncmp(p, "dup", 3)) f_dup = v;
         }
     fx.line13 = got;
-    orfx_bind(put, state);
+    orfx_bind(put, 0, state);
     orfx_mark_all();
     uint32_t skipped = 0;
     bool sent = false;

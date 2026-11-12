@@ -55,8 +55,11 @@ module orfx_core (
     // the console's answer (from the pins)
     output            on,
     output            area_rd,          // the console reads the core's area now: the core answers
-    output            pic_rd,           // ... the picture: the SRAM answers, at pic_addr
+    output            pic_rd,           // ... the picture: the SRAM's data is the answer
     output     [22:0] pic_addr,
+    output            pic_sel,          // the SRAM's address, data and OE are the console's (pic_addr) - a register:
+                                        // 20-40 ns after pic_rd comes, 80 ns after it goes
+    output            s_wen,            // the core's WE may reach the SRAM (off 20 ns before pic_sel, on 20 ns after)
     output reg [15:0] q,                // the answer when area_rd and not pic_rd
     output            con_rom1,         // the console uses the second PSRAM now: it gets it
 
@@ -139,18 +142,37 @@ module orfx_core (
     wire [4:0] con_bank = banks[5 * addr[21:19] +: 5];
     assign con_rom1 = !ce_lo_n & (!oe_n | !we_lo_n | !we_hi_n) & con_bank[4] & !(on_r & (in_cmd | in_hi));
 
-    reg [1:0] r1_ff, s_ff;
+    // The SRAM's pins between the console (it reads the picture) and the core (it writes the picture and tile RAM):
+    // until kit 9 the pins followed pic_rd itself - the address, the data and WE all changed at the moment the
+    // console came or went, and with every glitch of pic_rd's decode. A core write caught there has its address
+    // changing while WE is on, and an SRAM writes wherever the address goes: on the console tile RAM filled with
+    // stray tiles and the picture with specks (run 10; the bench's SRAM pin trap counts 77,476 such moments in 12
+    // frames). Now nothing asynchronous reaches the pins: pic_rd is taken into a flip-flop (s0); WE is cut by s0 at
+    // once and the address is given to the console a clock later (pic_sel), kept 4 clocks past pic_rd's end (the
+    // console's address bus strays for 40 ns now and then), and WE comes back a clock after the address did. The
+    // console's first word of a burst is 20-40 ns later for it - a cartridge ROM is far slower than that.
+    reg [1:0] r1_ff;
+    reg       s0, sel_r, sel_d;
+    reg [1:0] s_hold;
     always @(posedge clk) begin
         r1_ff <= {r1_ff[0], con_rom1};
-        s_ff  <= {s_ff[0], pic_rd};
+        if (rst) begin s0 <= 1'b0; sel_r <= 1'b0; sel_d <= 1'b0; s_hold <= 2'd0; end
+        else begin
+            s0 <= pic_rd;
+            if (s0) s_hold <= 2'd3; else if (s_hold != 2'd0) s_hold <= s_hold - 2'd1;
+            sel_r <= s0 | s_hold != 2'd0;
+            sel_d <= sel_r;
+        end
     end
-    // The engine's state machines decide on the synchronised copies only (r1_ff[1], s_ff[1]). Until kit 8 they used
+    assign pic_sel = sel_r;
+    assign s_wen = !(s0 | sel_r | sel_d);
+    // The engine's state machines decide on the synchronised copies only (r1_ff[1]; sel_r, sel_d). Until kit 8 they used
     // the pin itself as well: an asynchronous signal into several registers of one decision (busy, the valid pulse,
     // the count) can be taken differently by each - a channel left idle with its answer never given. Run 9 on the
     // console stopped that way (the sprite fetcher waiting for a word, the PSRAM channel idle). Each access is
     // watched 2 clocks past its last use of the pins, which is what the two flip-flops need.
     wire con_r = r1_ff[1];
-    wire con_s = s_ff[1];
+    wire con_s = sel_r | sel_d;                                 // (an access that met either is done again)
 
 //------------------------------------------------------------------------------------- the command queue
     // A word: a read at 0x380000 + T*0x20000 + 2*a. T (A17) alternates word to word, 1 first after the key or a
@@ -1067,14 +1089,14 @@ module orfx_core (
                                             // (DraculaX CD32X docs/177-178: what froze v14-v25)
     reg        pic_d, mcu_d;
     always @(posedge clk) begin
-        pic_d <= s_ff[0];
+        pic_d <= s0;
         mcu_d <= mcu_mem;
         if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; n_mcu <= 12'd0; end
         else begin
             if (on_r & mcu_mem & !mcu_d & n_mcu != 12'h00F) n_mcu <= n_mcu + 12'd1;
             if (go_req) n_go <= n_go + 16'd1;
             if (show_p) n_show <= n_show + 16'd1;
-            if (s_ff[0] & !pic_d) n_picrd <= n_picrd + 16'd1;
+            if (s0 & !pic_d) n_picrd <= n_picrd + 16'd1;
             if (sc_busy & sc_wr & sc_cnt == 3'd4 & !(sc_hit | con_s)) n_swr <= n_swr + 16'd1;
             if (sr_vld) n_srd <= n_srd + 16'd1;
             if (p_vld) n_prd <= n_prd + 16'd1;

@@ -79,7 +79,7 @@ module map_orfx(
     );
 
 //************************************************************************************* the renderer
-    wire        fx_on, fx_rd, fx_pic, fx_rom1;
+    wire        fx_on, fx_rd, fx_pic, fx_rom1, fx_pic_sel, fx_s_wen;
     wire [22:0] fx_pic_addr, fx_r_addr, fx_s_addr;
     wire [15:0] fx_q, fx_s_di;
     wire        fx_r_oe, fx_s_oe, fx_s_we_lo, fx_s_we_hi;
@@ -98,6 +98,8 @@ module map_orfx(
         .area_rd(fx_rd),
         .pic_rd(fx_pic),
         .pic_addr(fx_pic_addr),
+        .pic_sel(fx_pic_sel),
+        .s_wen(fx_s_wen),
         .q(fx_q),
         .con_rom1(fx_rom1),
         .r_addr(fx_r_addr),
@@ -128,7 +130,9 @@ module map_orfx(
                 mout.rom1.we_lo = 1'b0;
                 mout.rom1.we_hi = 1'b0;
             end
-            if (fx_pic) begin                   // the console reads the picture: the SRAM at its address
+            // (fx_pic_sel and fx_s_wen are registers' outputs: the SRAM's address never changes while WE is on -
+            //  orfx_core.sv, "The SRAM's pins")
+            if (fx_pic_sel) begin               // the console reads the picture: the SRAM at its address
                 mout.sram.addr  = fx_pic_addr;
                 mout.sram.dati  = 16'h0000;
                 mout.sram.oe    = 1'b1;
@@ -138,8 +142,8 @@ module map_orfx(
                 mout.sram.addr  = fx_s_addr;
                 mout.sram.dati  = fx_s_di;
                 mout.sram.oe    = fx_s_oe;
-                mout.sram.we_lo = fx_s_we_lo;
-                mout.sram.we_hi = fx_s_we_hi;
+                mout.sram.we_lo = fx_s_we_lo & fx_s_wen;
+                mout.sram.we_hi = fx_s_we_hi & fx_s_wen;
             end
         end
         if (dbg_rd) begin                       // the recorder's window, once on

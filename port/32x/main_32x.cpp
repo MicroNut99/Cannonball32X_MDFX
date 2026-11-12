@@ -116,6 +116,7 @@ bool g_ordbg = false;
 #define MARS_CMD_PARK         0x7A60        /* master -> slave: wait in SDRAM (OpenLara CD32X EDCD's numbers) */
 #define MARS_CMD_PARK_ACK     0x7A61        /* slave -> master: parked; stays while COMM4 holds this */
 #define MARS_CMD_FXCOPY       0x4658        /* slave: copy the FPGA's finished picture into the frame buffer (M6) */
+#define MARS_CMD_FXCOPY_T     0x4659        /* the same, read cache-through a long word at a time (pipe bit 0) */
 #define PACK_MARK             0x2207FFE0u   /* tools/or_sdpack.py: "ORPK", length, CRC-32, ~CRC-32 */
 #endif
 #define FRAME_WIDTH           320
@@ -138,6 +139,7 @@ extern "C" void sec_dma1_handler()
 FAST static void slave_bands();
 #if CB_FX
 FAST static void slave_fx_copy();
+FAST static void slave_fx_copy_through();
 #endif
 #if CB_EDCD
 /* runs from SDRAM with interrupts masked: spin while (*reg == value) == whileEqual (bounded); ack != 0 is
@@ -180,6 +182,8 @@ extern "C" void secondary()
 #if CB_FX
         else if (cmd == MARS_CMD_FXCOPY)
             slave_fx_copy();
+        else if (cmd == MARS_CMD_FXCOPY_T)
+            slave_fx_copy_through();
 #endif
         MARS_SYS_COMM4 = 0;
     }
@@ -469,6 +473,25 @@ FAST static void fx_put(uint32_t w)         /* one word of the stream: a read of
     gFxWords++;
 }
 
+/* n data words in a row, from SDRAM, everything in registers: about 1 us a word (fx_put through orfx_send's out():
+   7.6 us a word on the console, 12 ms a frame - run 10) */
+FAST static uint32_t fx_putn(const uint16_t* src, uint32_t n)
+{
+    uint32_t tog = gFxToggle, key = gFxKey, sum = 0;
+    const uint32_t base = FX_CART(ORFX_CMD_BASE);
+    gFxWords += n;
+    for (; n; n--)
+    {
+        uint32_t w = *src++;
+        sum += w;
+        tog ^= 0x20000;
+        key = (key + ORFX_KEY_STEP) & 0xffff;
+        (void)*(volatile uint16_t*)(base + tog + ((w ^ key) << 1));
+    }
+    gFxToggle = tog; gFxKey = (uint16_t)key;
+    return sum;
+}
+
 static bool fx_idle(int32_t timeoutFrames)  /* the core done drawing (and loading) */
 {
     int32_t t0 = gFrameIndex;
@@ -516,7 +539,7 @@ static bool fxInit()                        /* the key; is the core there? then 
     fx_put(ORFX_SYNC_WORD);
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
-    orfx_bind(fx_put, fx_state);
+    orfx_bind(fx_put, fx_putn, fx_state);
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
 }
@@ -535,6 +558,21 @@ FAST static void slave_fx_copy()
             uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
             dst[x] = a; dst[x + 1] = b; dst[x + 2] = c; dst[x + 3] = d;
         }
+    }
+    const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
+    uint16_t* q = UNCACHED(&gFxPal[0]);
+    for (int i = 0; i < 256; i++) q[i] = p[i];
+}
+
+/* the same without the cache: a long word (two cart reads) at a time, so the master's own cart reads (its code,
+   the stream) wait for two reads at most, not for a cache line of eight */
+FAST static void slave_fx_copy_through()
+{
+    const volatile uint32_t* src = (const volatile uint32_t*)FX_CART(ORFX_PIC_BASE);
+    for (int y = 0; y < S16_HEIGHT; y++)
+    {
+        volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
+        for (int x = 0; x < S16_WIDTH / 4; x++) dst[x] = *src++;
     }
     const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
     uint16_t* q = UNCACHED(&gFxPal[0]);
@@ -970,6 +1008,9 @@ int main()
     int32_t fxBuf = 0, fxDrawn = -1;                /* the buffer the next GO draws into; the last one drawn */
     bool fxShown = false;                           /* the slave copied a picture into the back buffer */
     bool fxSent = false;                            /* a frame was sent (orfx_frame_done says if it was drawn) */
+    int32_t fxPipe = 0;                             /* Y cycles it (to measure on the console): bit 0 the slave copies
+                                                       cache-through (FXCOPY_T), bit 1 the stream and GO go before the
+                                                       copy starts, not after */
     uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
     int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
 #endif
@@ -1008,6 +1049,10 @@ int main()
             if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z)) showStatus = !showStatus;
 #if CB_ORDBG
             if ((pad & SEGA_CTRL_X) && !(padOld & SEGA_CTRL_X)) showPanel = !showPanel;
+#endif
+#if CB_FX
+            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && g_fx) fxPipe = (fxPipe + 1) & 3;
+            else
 #endif
             if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && !slaveFailed)
             {
@@ -1077,6 +1122,7 @@ int main()
                     char b[41], *p = putStr(b, "FPS"); p = putDec(p, fps, 3);
                     p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
                     p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 6);
+                    p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
                     *p = 0;
                     overlay(27, b);
                     p = putStr(b, "SEND"); p = putMs(p, fxSendShow);
@@ -1097,10 +1143,11 @@ int main()
 #endif
             }
             fxShown = false;
+            const uint16_t copyCmd = (fxPipe & 1) ? MARS_CMD_FXCOPY_T : MARS_CMD_FXCOPY;
             if (fxDrawn >= 0)               /* the picture just drawn: the console reads it; the slave copies it */
             {
                 fx_show(fxDrawn);
-                MARS_SYS_COMM4 = MARS_CMD_FXCOPY;
+                if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
                 fxShown = true;
             }
             uint32_t t4 = now();
@@ -1116,6 +1163,7 @@ int main()
                 CacheClear();
                 continue;
             }
+            if (fxShown && (fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;   /* (the copy after the stream and GO) */
             fxSent = true;
             fxDrawn = fxBuf; fxBuf ^= 1;
             fxSendSum += now() - t4; fxWordsSum += gFxWords;
@@ -1147,7 +1195,7 @@ int main()
                     ordbg_val(ORDBG_V_PR + 6, FX_STATUS(4));          /* its last frame's time, 20 us units */
                     ordbg_val(ORDBG_V_WAIT, (uint16_t)orfx_n_retry);  /* units sent again (in all) */
                     ordbg_val(ORDBG_V_BANDS, (uint16_t)orfx_n_skipped);   /* frames not drawn (in all) */
-                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0)));
+                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4));
                     ordbg_val(ORDBG_V_PAD, pad);
                     ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);
                 }

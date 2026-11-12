@@ -162,6 +162,40 @@ Checked:
 - Rule for any core: **an asynchronous input goes through two flip-flops before any state machine reads it, and
   every wait has a way out that is counted.** The pin itself only for what must follow the pin (the bus mux).
 
+## Run 10 (kit 9: V6 disc, core da4db833, 12 Nov 00:16): the FPGA draws the game on the console
+
+- **1,534 frames drawn by the core, no unit wrong, no request asked again, no watchdog bite, no MCU access.** The
+  owner: "it looks and plays really great". So run 9's stop was the channels deciding on the console's pins
+  (the asking-again and the watchdog never had to act).
+- **15 FPS in the race, 30 only in the light scenes** (the poll: frames 67 ms apart from 26 s to 93 s). The stream
+  took 12-23 ms a frame (the owner's videos: SEND 9.3 ms at 118 words, 23.5 ms at 2,233): with 17-21 ms of logic a
+  tick that is over one frame (33.3 ms); then two ticks are due each frame, 2 x 20 + 12 > 50 ms, and the game can
+  never catch up: **it sits at 15 FPS until the scene gets light**. Two causes of the slow stream: (1) every word
+  went through three calls (orfx_send's out() -> a pointer -> fx_put, statics in memory): ~120 SH2 cycles a word,
+  the same in ares (11.4 ms); (2) the slave's copy of the picture runs at the same time and both SH2s share the
+  cart bus (ares has no such contention: the ~9 ms that do not depend on the word count).
+  V7: the data words go through one loop in SDRAM with everything in registers (`fx_putn`): ares 11.4 -> 6.3 ms.
+  And, to measure on the console, **Y cycles the "pipe"** (shown as P0-P3 on the status line and in the poll's
+  "game:" line): bit 0 the slave copies cache-through, a long word at a time (the master waits for 2 cart reads at
+  most, not for a cache line of 8); bit 1 the stream and GO go before the copy starts.
+- **Stray tiles in the sky and specks in the picture** (the owner's videos; never in ares or the bench's pictures).
+  The stray tiles stay where they are and scroll with the layer: tile RAM itself (in the SRAM) is wrong. Cause:
+  **the SRAM's pins followed pic_rd itself** - when the console came to read the picture (or pic_rd's decode
+  glitched, as it does whenever the console's address changes with /OE low) the address, the data and WE of the SRAM
+  all changed at that moment. A core write caught there has its address changing while WE is on, and an SRAM writes
+  wherever the address goes: tile codes landed in other cells of tile RAM, pixels in other places of the picture.
+  The bench's pictures were right all along because its SRAM is ideal; a new **SRAM pin trap** in the bench (the
+  address must not change in the clock before, during or after a clock with WE) counted **77,476** such moments in
+  12 frames. Kit 10's core: nothing asynchronous reaches the SRAM's pins. pic_rd goes into a flip-flop; WE is cut
+  by it at once, the address goes to the console a clock later and stays 4 clocks past pic_rd's end, WE returns a
+  clock after the address. The bench: 0 traps, every picture equal, with lost words, strays of the console's address
+  through the picture's range (STRAY=1) and the whole picture copied while the core draws (COPY=50: +2 ms a frame).
+  The console's first word of a burst is 20-40 ns later for it; a cartridge ROM is far slower than that.
+- Rule for any core that shares a memory with the console: **the memory's address and WE come from registers, in
+  an order (WE off, then the address; the address, then WE on); "the console wins at once from the pins" is right
+  for a memory the core only reads, and wrong for one it writes.** And a bench with ideal memories proves the logic,
+  not the pins: give the bench the memory's own rules as traps.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -172,6 +206,7 @@ Checked:
 | units wrong | the core, status word 12; registers word 4; `or_poll.py` "units wrong" | every failed unit | |
 | **MCU memory accesses** | the core, registers 80-95 word 15 bits 11-8; `or_poll.py` "!! MCU MEMORY ACCESSES"; `or_dump.py` | the USB side reading or writing the cart's memory while the core is on: it takes the memory from the console and the core (krikzz mem_ctrl; DraculaX CD32X docs/177-178, what froze its v14-v25) | |
 | requests asked again / the watchdog | the core, registers 80-95 word 15 (bits 3-0 / 7-4; MCU accesses bits 11-8), word 12 after a bite; `or_poll.py` "!!" | the sprite fetcher waiting with no PSRAM read on the way; the renderer 21 ms in one state (the line handed on, the frame goes on) | run 9: the stop these now catch |
+| **SRAM pin trap** | the Verilator bench (`sim/tb_orfx.cpp`): "TRAP SRAM", a count at the end, FAIL if any | the SRAM's address changing in the clock before, during or after a clock with WE (a real SRAM writes wherever the address goes) | kit 9's core: 77,476 in 12 frames = run 10's stray tiles and specks |
 | the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
 | the core stopped / the slave stopped | the game (`fx_idle` 2 s; the copy wait) | `4B6E` / `4B6D`, then `4BF0` and the core's state words posted; the SH2s draw | run 4 |
 | ordbg window counts and trail | `fpga/ordbg` (registers 0-79), `or_dump.py` | which cart windows the console reaches, the last accesses | run 8: window 6 never |

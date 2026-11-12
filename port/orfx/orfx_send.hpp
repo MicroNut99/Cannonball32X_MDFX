@@ -20,7 +20,9 @@ struct OrfxState { uint16_t status, frames, checks; };
 
 /* how to send a word (a read of the command window, or SYNC for ORFX_SYNC_WORD) and read the core's state (false:
    the core is gone); after the key and LOAD */
-void orfx_bind(void (*put)(uint32_t), bool (*state)(OrfxState*));
+void orfx_bind(void (*put)(uint32_t), uint32_t (*putn)(const uint16_t*, uint32_t), bool (*state)(OrfxState*));
+/* putn: n data words in a row, returning their sum - the platform's fast loop (0: put, word by word). On the console
+   the word-by-word path cost 120 SH2 cycles a word (12 ms a frame: the race fell to 15 FPS, run 10). */
 
 /* the frame: the memories that changed, in units of at most ORFX_PEND words - each SYNC, words, CHECK (sum, count),
    its verdict read back at once and the unit sent again until right (the core writes a unit only after its right
