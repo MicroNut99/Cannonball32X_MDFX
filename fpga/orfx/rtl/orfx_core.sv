@@ -6,8 +6,9 @@
 // next line) and go into the SRAM as the picture.
 //
 //  - The console (the SH2s) talks to it by reads (README-FPGA-FINDINGS rules): the key (three reads at
-//    0x3D3E00 + 2k), the command window 0x380000-0x3BFFFF (a read sends A16-A1 as a word; A17 alternates so two
-//    equal words are two accesses), the picture 0x3C0000 (the SRAM, given to the console from the pins), the
+//    0x3D3E00 + 2k), the command window 0x300000-0x37FFFF (a read sends A16-A1 as a word; A18-A17 count 0-3 from
+//    word to word: a word read twice is dropped, a gap counted; taken once its address was steady 80 ns - the
+//    console's address bus passes through other addresses for 40 ns now and then), the picture 0x3C0000 (the SRAM, given to the console from the pins), the
 //    slots' colours 0x3D2000 (block RAM addressed by the pins), the status 0x3D3000 (a multiplexer). Off until
 //    the key, and after a console reset: every output is then map_ssf's.
 //  - Its memories: the SRAM (map_ssf never uses it): the two pictures (words 0x00000, 0x10000) and the tile RAM
@@ -76,10 +77,10 @@ module orfx_core (
 );
 
 //------------------------------------------------------------------------------------- the bus, synchronised
-    reg [23:0] a1, a2, a3;
+    reg [23:0] a1, a2, a3, a4, a5;
     reg [3:0]  ce_s, oe_s;
     always @(posedge clk) begin
-        a1 <= addr; a2 <= a1; a3 <= a2;
+        a1 <= addr; a2 <= a1; a3 <= a2; a4 <= a3; a5 <= a4;
         ce_s <= {ce_s[2:0], ce_lo_n};
         oe_s <= {oe_s[2:0], oe_n};
     end
@@ -93,12 +94,21 @@ module orfx_core (
     always @(posedge clk)
         if (!rd2) held <= 1'b0;
         else if (rd_go) begin held <= 1'b1; taken <= a2; end
+    // the same, the address steady 4 clocks (80 ns): the key and the commands
+    wire rd4 = !ce_s[1] & !oe_s[1] & !ce_s[2] & !oe_s[2] & !ce_s[3] & !oe_s[3];
+    wire steady4 = a2 == a3 & a3 == a4 & a4 == a5;
+    reg        held4;
+    reg [23:0] taken4;
+    wire rd_go4 = rd4 & steady4 & (!held4 | a2 != taken4);
+    always @(posedge clk)
+        if (!rd2) held4 <= 1'b0;
+        else if (rd_go4) begin held4 <= 1'b1; taken4 <= a2; end
 
 //------------------------------------------------------------------------------------- the key, on
     reg on_r;
     reg [1:0] kstep;
     assign on = on_r;
-    wire key_rd = rd_go & a2[21:9] == 13'h1E9F;                // 0x3D3E00-0x3D3FFF
+    wire key_rd = rd_go4 & a2[21:9] == 13'h1E9F;               // 0x3D3E00-0x3D3FFF
     wire [7:0] kk = a2[8:1];
     always @(posedge clk)
         if (rst) begin on_r <= 1'b0; kstep <= 2'd0; end
@@ -112,28 +122,14 @@ module orfx_core (
 //------------------------------------------------------------------------------------- the console's answer (pins)
     reg        shown;                                           // the picture buffer the console reads
     reg [15:0] status, frames, time20, slots_last, ovf_last;
-    wire in_cmd  = addr[21:18] == 4'hE;                        // 0x380000-0x3BFFFF
+    wire in_cmd  = addr[21:19] == 3'b110;                      // 0x300000-0x37FFFF
     wire in_hi   = addr[21:17] == 5'h1E;                       // 0x3C0000-0x3DFFFF
     wire cyc_rd  = !ce_lo_n & !oe_n;
     assign area_rd  = on_r & (in_cmd | in_hi) & cyc_rd;
     assign pic_rd   = on_r & in_hi & cyc_rd & addr[16:0] < 17'h11800;
     assign pic_addr = {4'd0, 1'b0, shown, addr[16:1], 1'b0};
     wire [14:0] cpal_q;
-    always_comb begin
-        q = 16'h0000;
-        if (in_hi & addr[16:9] == 8'h90) q = {1'b0, cpal_q};               // 0x3D2000-0x3D21FF
-        else if (in_hi & addr[16:4] == 13'h1300)                           // 0x3D3000-0x3D300F
-            case (addr[3:1])
-                3'd0: q = 16'h4F52;
-                3'd1: q = 16'h4658;
-                3'd2: q = status;
-                3'd3: q = frames;
-                3'd4: q = time20;
-                3'd5: q = slots_last;
-                3'd6: q = ovf_last;
-                default: q = 16'h0001;
-            endcase
-    end
+    // (the answer's multiplexer: at the end of this file, after everything it shows)
     wire [4:0] con_bank = banks[5 * addr[21:19] +: 5];
     assign con_rom1 = !ce_lo_n & (!oe_n | !we_lo_n | !we_hi_n) & con_bank[4] & !(on_r & (in_cmd | in_hi));
 
@@ -146,7 +142,11 @@ module orfx_core (
     wire con_s = s_ff[1] | s_ff[0] | pic_rd;
 
 //------------------------------------------------------------------------------------- the command queue
-    wire        cmd_go = rd_go & on_r & a2[21:18] == 4'hE;
+    wire        cmd_rd = rd_go4 & on_r & a2[21:19] == 3'b110;
+    reg   [1:0] q_seq;                                          // the count the next word carries
+    reg  [15:0] n_dup, n_gap, n_taken;
+    wire        seq_dup = a2[18:17] == q_seq - 2'd1;
+    wire        cmd_go = cmd_rd & !seq_dup;                     // (a word read twice: dropped)
     reg  [10:0] q_wr, q_rd;
     wire [10:0] q_n = q_wr - q_rd;
     reg         q_lost;
@@ -154,10 +154,19 @@ module orfx_core (
     orfx_ram #(.AW(10), .DW(16)) cq (.clk(clk), .we(cmd_go & q_n != 11'd1024), .wa(q_wr[9:0]), .wd(a2[16:1]),
                                      .ra(q_rd[9:0]), .rq(qq));
     always @(posedge clk)
-        if (rst) begin q_wr <= 11'd0; q_lost <= 1'b0; end
-        else if (cmd_go) begin
-            if (q_n != 11'd1024) q_wr <= q_wr + 11'd1;
-            else q_lost <= 1'b1;
+        if (rst) begin q_wr <= 11'd0; q_lost <= 1'b0; q_seq <= 2'd0; n_dup <= 16'd0; n_gap <= 16'd0; n_taken <= 16'd0; end
+        else begin
+            if (key_rd & kstep == 2'd2 & kk == 8'hE1) q_seq <= 2'd0;   // the key: the count from 0
+            else if (cmd_rd) begin
+                if (seq_dup) n_dup <= n_dup + 16'd1;
+                else begin
+                    if (a2[18:17] != q_seq) n_gap <= n_gap + 16'd1;
+                    q_seq <= a2[18:17] + 2'd1;
+                    n_taken <= n_taken + 16'd1;
+                    if (q_n != 11'd1024) q_wr <= q_wr + 11'd1;
+                    else q_lost <= 1'b1;
+                end
+            end
         end
 
 //------------------------------------------------------------------------------------- the PSRAM channel
@@ -905,5 +914,32 @@ module orfx_core (
             endcase
             if (r_st == R_SW & sf_have) sf_rdy <= 1'b0;
         end
+    end
+//------------------------------------------------------------------------------------- the console's answer (pins)
+    always_comb begin
+        q = 16'h0000;
+        if (in_hi & addr[16:9] == 8'h90) q = {1'b0, cpal_q};               // 0x3D2000-0x3D21FF
+        else if (in_hi & addr[16:4] == 13'h1300)                           // 0x3D3000-0x3D300F
+            case (addr[3:1])
+                3'd0: q = 16'h4F52;
+                3'd1: q = 16'h4658;
+                3'd2: q = status;
+                3'd3: q = frames;
+                3'd4: q = time20;
+                3'd5: q = slots_last;
+                3'd6: q = ovf_last;
+                default: q = 16'h0002;
+            endcase
+        else if (in_hi & addr[16:4] == 13'h1301)                           // 0x3D3010-0x3D301F: the state
+            case (addr[3:1])
+                3'd0: q = {1'b0, r_st, y};
+                3'd1: q = {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req, sel_pend, 1'b0};
+                3'd2: q = {5'd0, q_n};
+                3'd3: q = n_dup;
+                3'd4: q = n_gap;
+                3'd5: q = n_taken;
+                3'd6: q = {1'b0, sel_m, data_left};
+                default: q = {10'd0, wq_n};
+            endcase
     end
 endmodule

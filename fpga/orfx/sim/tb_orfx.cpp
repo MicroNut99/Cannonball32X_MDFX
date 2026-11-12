@@ -79,8 +79,20 @@ static uint16_t con_read(uint32_t a, bool hold)
 }
 static void con_idle(int n) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; for (int i = 0; i < n; i++) tick(); }
 
-static uint32_t toggle = 0;
-static void put(uint16_t w) { toggle ^= 0x20000; con_read(ORFX_CMD_BASE + toggle + ((uint32_t)w << 1), true); }
+static uint32_t seq = 0;
+static void put(uint16_t w)
+{
+    con_read(ORFX_CMD_BASE + (seq << 17) + ((uint32_t)w << 1), true);
+    if (getenv("DUPS") && rnd() % 50 == 0) {    /* the console reads a word twice (another read between) */
+        con_read(ORFX_PIC_BASE + 2 * (rnd() % 1000), true);
+        con_read(ORFX_CMD_BASE + (seq << 17) + ((uint32_t)w << 1), true);
+    }
+    if (getenv("GLITCH") && rnd() % 40 == 0) {  /* the address bus passes through another address for 40 ns */
+        top->addr = ORFX_CMD_BASE + (((seq + 1) & 3) << 17) + (rnd() & 0x1fffe);
+        tick(); tick();
+    }
+    seq = (seq + 1) & 3;
+}
 
 static uint16_t status() { return con_read(ORFX_STATUS + 4, false); }
 
@@ -204,6 +216,8 @@ int main(int argc, char** argv)
         uint64_t tot = 0; for (int i = 0; i < 64; i++) tot += st_hist[i];
         for (int i = 0; i < 64; i++) if (st_hist[i]) printf("  state %2d: %5.1f %%  (%.2f ms a frame)\n", i, 100.0 * st_hist[i] / tot, st_hist[i] / 50000.0 / frame);
     }
+    printf("the core: %u words taken, %u read twice (dropped), %u gaps\n", con_read(ORFX_STATUS + 26, false),
+           con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false));
     printf("%s\n", bad ? "FAIL" : "PASS");
     delete top;
     return bad ? 2 : 0;
