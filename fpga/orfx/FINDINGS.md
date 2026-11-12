@@ -317,10 +317,13 @@ traps, 0 hold traps, the latest picture word 200 ns after its address): plain pi
 words through the console); run-length 60 frames with every fault, the address moving on 60 ns early, the data
 taken at 260 ns; 150 frames run-length with every fault and the slave copying (4.7 M words); 150 frames plain with
 strays, glitches and repeats (2.5 M words); the address moving on 80 and 100 ns early.
-On the owner's PC (12 Nov 06:05): `fpga\orfx\rtl\orfx_core.sv` md5 7f0c5c28..., `mapper\map_orfx.sv`
-24d71ffc... (build_orfx.bat makes `disc\mega-pro.rbf` from them); the V9 disc `disc\OR_CD32X_EDCD14_V9.bin`
-66558ac1..., `.cue` fb806a8b...; the launcher `EDCD_OR_CD32X_EDCD14_V9.32X` 7fe430a2... (the same bytes as V8's:
-the program is on the disc).
+**Kit 12's core, built by the owner (12 Nov 09:44, Quartus 25.1std):** `disc\mega-pro.rbf` md5
+**ce861f950b9a0f8d0575c6fa738555e0** from `orfx_core.sv` 7f0c5c28... and `map_orfx.sv` 24d71ffc...; 9,624 logic
+elements (62 %), 342,976 memory bits (66 %), every slack positive (worst setup 1.814 ns at slow 85C, worst hold
+0.138 ns at fast 0C). The V9 disc (66558ac1...) was put on the owner's PC and never burned: V10 replaced it the
+same morning ("30 FPS: the game's own time"). V10: `disc\OR_CD32X_EDCD14_V10.bin` 935fe24a..., `.cue`
+cacf903c...; the launcher `EDCD_OR_CD32X_EDCD14_V10.32X` 7fe430a2... (the same bytes as V8's and V9's: the
+program is on the disc).
 
 **For the next AI:**
 - A video of the TV is evidence only after registration to the game's pixels. "I looked at the frames and saw
@@ -331,6 +334,58 @@ the program is on the disc).
   free; a core that answers from registers, block RAM or SRAM does not.
 - **Whatever the game reads from the cart and acts on needs a check the game makes** (a sum, two reads agreeing):
   the commands had one from V6 on, the picture had none until V9.
+
+## 30 FPS: the game's own time (12 Nov, ares at the console's timing) -> the V10 disc
+
+The console held 15 FPS in the race (run 11) and the status line said logic + send = 30-40 ms. V8/V9 cut the
+copy; that was not all of it. **Where the rest went was found without the console:** ares with
+`ARES_32X_TIMING=console` (the costs measured on the owner's console, both SH2s on one bus) shows this game's
+logic at 15-19 ms a tick - the console's own 17-21 - and `ares-headless --profile <frame>:<file>` gives the SH2
+clocks of every block, which `sh-elf-nm` turns into time a function.
+
+**What the profile of the race showed (V9, per picture):**
+
+| | ms | what |
+|---|---|---|
+| the status rows (`overlay_rle`) | **5.2** | both text rows built pixel by pixel into every picture - the instrument itself |
+| `diff()` (sprite and road memory against their shadows) | **5.5** | word by word, 40 SH2 cycles a word where the road's memory changes - more than sending all 3,072 words would cost |
+| `HWRoad::read_road_control` + `hwsprites::swap` | 1.6 a tick | Cannonball swaps the two halves of each memory word by word |
+| the stream itself (`fx_putn`) | 2.3 | ~1 us a word |
+| logic | 15-19 | |
+
+Logic 18.7 + send 9.6 looked like 28 ms of 33; with the rows it was 34, a picture every 4 vblanks. **The status
+lines that were there to measure the frame rate were the largest single cost of the frame.** The loop had timers
+for the parts expected to be slow (logic, send, the waits) and none for the rest.
+
+**V10 (the game):**
+- The status rows are drawn into a page only when their text changes (once a second; one row a picture at most):
+  16 line-table words a picture, 0.2 ms instead of 5.2.
+- `diff()` compares blocks of 16 words, 32 bits at a time, and sends the blocks that differ: 1.1 ms instead of
+  5.5; about 20 % more words in the stream (a few unchanged ones ride along), a tenth of the pieces.
+- The two memories change halves by their pointers (`#ifdef CD32X` in hwroad and hwsprites): 1.6 ms a tick less.
+  The pictures of 1,500 frames are the same as before the change, file for file.
+- Z now steps the status lines: the usual two, then the upper one as **`PAD TOP OVL FLP PAL`** (ms a picture: the
+  Sub-CPU talk of a tick, the wait for a tick to come due, the status rows, the wait for the flip - the slack -
+  and the colours with SHOW), then none.
+
+**In ares at the console's timing, the same race, the same 7 moments:**
+
+| | FPS | logic | send | status rows | slack before the flip |
+|---|---|---|---|---|---|
+| V9 | 30, 15, 21, 15, 15, 29, 15 | 15.3-18.9 | 8.2-10.0 | 5.2 | - |
+| V10 | **30 at all 7** | 13.7-17.6 | 4.8-8.0 | 0.2 | 6.4-10.5 ms |
+
+ares' default timing: logic 8.2, send 2.3 (V9: 9.6 and 5.9). Checked on V10: the game's picture the same as V9's
+pixel for pixel (only the status rows differ); wrong words on purpose (`pic=30000,st=300`): the picture right,
+`E244/9`; words lost and doubled: the picture right at 30 FPS; Z off, P1 (plain) and P5 (plain, the frame buffer
+read back: `F 0/0`) as they should be.
+**The console decides**: ares' timing is a model fitted to other games; 6 ms of slack there is not a promise.
+
+**For the next AI:**
+- Before a console run that is about speed: `ARES_32X_TIMING=console`, the race, `--profile`, the list by
+  function. Three of the four largest items here were not game logic and were invisible on the status line.
+- Time the whole loop, not the parts you suspect: whatever is left over needs a name (the `PAD TOP OVL FLP PAL`
+  line). And an instrument's own cost belongs in the measurement.
 
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
@@ -400,14 +455,14 @@ SH2s draw.
 
 ## To do (in order)
 
-1. **Kit 12 + the V9 disc on the console**: is the blinking gone, what does `E<n>/<m>` say, the FPS in the race
-   (P0 run-length; Y steps the pipe). `E` counting with kit 12 = the bus still gives wrong words (the game heals
+1. **Kit 12 + the V10 disc on the console**: is the blinking gone, what does `E<n>/<m>` say, the FPS in the race
+   (P0 run-length; Y steps the pipe; Z once: the loop's other parts, FLP = the slack). `E` counting with kit 12 = the bus still gives wrong words (the game heals
    them): then the hold is too short or the cause is another. Blinking with E0/0 = the fault is after the read:
    Y to P4 (the frame buffer read back) and `F<n>` says whether the frame buffer holds what was written.
-2. 30 FPS in the race: logic 17-21 ms + stream + copy on one bus. Kit 12 leaves the SRAM to the core between the
-   console's words (a third faster with the copy running), V8's run-length pictures cut the copy to a third. If it
-   is still short: the two-tick catch-up (2 logic ticks + a send over 50 ms holds the game at 15), the stream
-   sent while the core draws.
+2. 30 FPS in the race: V10 holds it in ares at the console's timing with 6-10 ms to spare. If the console is still
+   short, the status line's parts say where: logic (OSprites::do_sprite and the road's routines are its largest
+   functions; they run from the cart, 348 ns a word on a cache miss), the stream (~1 us a word in `fx_putn`), the
+   wait for the core or the copy.
 3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
 4. The status lines off unless asked for (Z shows them), once the speed is settled.
 5. Traps not there yet (nothing has shown these faults; they are the two memories whose contents nothing checks):

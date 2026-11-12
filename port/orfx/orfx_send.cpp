@@ -121,7 +121,11 @@ static bool units_end() { if (uok) uok = unit_flush(); return uok; }
 /* ---- what changed ---- */
 uint32_t orfx_dirty_tile[64], orfx_dirty_text[4], orfx_dirty_pal[8];
 OrfxStats orfx_stats;
-static uint16_t shadow_spr[0x400], shadow_road[0x800];
+/* (a word more each, on a 4-byte boundary: a shadow starts where its memory does, on the boundary or 2 past it, so
+   that blk_same compares 32 bits at a time - the memories are members of objects, laid where the compiler put them) */
+static uint16_t shadow_spr_buf[0x400 + 2] __attribute__((aligned(4)));
+static uint16_t shadow_road_buf[0x800 + 2] __attribute__((aligned(4)));
+static inline uint16_t* shadow_of(uint16_t* buf, const uint16_t* mem) { return buf + (((uintptr_t)mem >> 1) & 1); }
 static bool sent_once = false;
 
 void orfx_mark_all()
@@ -150,19 +154,39 @@ static uint32_t runs(uint32_t* bits, int nblocks, int per, int m, const uint8_t*
     return total;
 }
 
-/* a word memory against its shadow: the words that differ, runs joined across gaps of < 4 */
-static uint32_t diff(int m, const uint16_t* now, uint16_t* shadow, uint32_t n)
+/* a word memory against its shadow, in blocks of 16 words: the blocks with a word that differs, neighbours joined.
+   (Until V9 this went word by word, with runs joined across gaps under 4: 40 SH2 cycles a word where the road's
+   memory changes - 5.5 ms a picture in the race for 3,072 words, more than sending them all would cost. Blocks: 8
+   compares of 32 bits each, a tenth of the pieces; a few unchanged words ride along.) */
+enum { DBLK = 16 };
+static inline bool blk_same(const uint16_t* a, const uint16_t* b)
+{
+    const uintptr_t al = ((uintptr_t)a | (uintptr_t)b) & 3;
+    if (al == 0)                            /* both on a 4-byte boundary: 8 compares */
+    {
+        const uint32_t* p = (const uint32_t*)a; const uint32_t* q = (const uint32_t*)b;
+        return ((p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]) |
+                (p[4] ^ q[4]) | (p[5] ^ q[5]) | (p[6] ^ q[6]) | (p[7] ^ q[7])) == 0;
+    }
+    if (al == 2 && !(((uintptr_t)a ^ (uintptr_t)b) & 3))     /* both 2 past one: a word, 7 compares, a word */
+    {
+        const uint32_t* p = (const uint32_t*)(a + 1); const uint32_t* q = (const uint32_t*)(b + 1);
+        return ((uint32_t)(a[0] ^ b[0]) | (uint32_t)(a[15] ^ b[15]) |
+                (p[0] ^ q[0]) | (p[1] ^ q[1]) | (p[2] ^ q[2]) | (p[3] ^ q[3]) |
+                (p[4] ^ q[4]) | (p[5] ^ q[5]) | (p[6] ^ q[6])) == 0;
+    }
+    uint32_t d = 0;                         /* (one of each: word by word - the shadows are laid to avoid it) */
+    for (int i = 0; i < DBLK; i++) d |= (uint32_t)(a[i] ^ b[i]);
+    return d == 0;
+}
+static uint32_t diff(int m, const uint16_t* now, uint16_t* shadow, uint32_t n)     /* n: a multiple of DBLK */
 {
     uint32_t total = 0;
-    const bool wide = !(((uintptr_t)now | (uintptr_t)shadow) & 3);
     for (uint32_t i = 0; i < n; )
     {
-        if (sent_once && wide && !(i & 1) && i + 1 < n &&       /* (two equal words at once) */
-            *(const uint32_t*)(now + i) == *(const uint32_t*)(shadow + i)) { i += 2; continue; }
-        if (sent_once && now[i] == shadow[i]) { i++; continue; }
-        uint32_t e = i + 1, gap = 0;
-        while (e < n && gap < 4) { if (!sent_once || now[e] != shadow[e]) gap = 0; else gap++; e++; }
-        e -= gap;
+        if (sent_once && blk_same(now + i, shadow + i)) { i += DBLK; continue; }
+        uint32_t e = i + DBLK;
+        while (e < n && !(sent_once && blk_same(now + e, shadow + e))) e += DBLK;
         piece(m, i, e - i, 0, now);
         memcpy(shadow + i, now + i, (e - i) * 2);
         total += e - i;
@@ -178,8 +202,12 @@ bool orfx_send_frame(int buf)
     orfx_stats.tile = runs(orfx_dirty_tile, 2048, 16, ORFX_M_TILE, video.tile_layer->tile_ram, 0);
     orfx_stats.text = runs(orfx_dirty_text, 128, 16, ORFX_M_TEXT, video.tile_layer->text_ram, 0);
     orfx_stats.pal  = runs(orfx_dirty_pal, 256, 16, ORFX_M_PAL, 0, cd32x_palette);
-    orfx_stats.spr  = diff(ORFX_M_SPR, OrfxAccess::spr(), shadow_spr, 0x400);
-    orfx_stats.road = diff(ORFX_M_ROAD, OrfxAccess::road(), shadow_road, 0x800);
+    /* (the sprite and road memories are the halves the game is not writing: Cannonball swaps them by pointer, so
+       each shadow belongs to a memory number, not to an address) */
+    static uint16_t* sh_spr = 0; static uint16_t* sh_road = 0;      /* (laid once: a shadow never moves) */
+    if (!sh_spr) { sh_spr = shadow_of(shadow_spr_buf, OrfxAccess::spr()); sh_road = shadow_of(shadow_road_buf, OrfxAccess::road()); }
+    orfx_stats.spr  = diff(ORFX_M_SPR, OrfxAccess::spr(), sh_spr, 0x400);
+    orfx_stats.road = diff(ORFX_M_ROAD, OrfxAccess::road(), sh_road, 0x800);
     sent_once = true;
     if (!units_end()) return false;
 

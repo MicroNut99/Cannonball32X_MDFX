@@ -110,6 +110,9 @@ HWRoad hwroad;
 
 HWRoad::HWRoad()
 {
+#ifdef CD32X
+    ram = ram_a; ramBuff = ram_b;
+#endif
 }
 
 HWRoad::~HWRoad()
@@ -217,6 +220,10 @@ void HWRoad::write32(uint32_t* adr, const uint32_t data)
 
 uint16_t HWRoad::read_road_control()
 {
+#ifdef CD32X
+    uint16_t* t = ram; ram = ramBuff; ramBuff = t;      // (the halves change places: their pointers)
+    return 0xffff;
+#endif
     uint32_t *src = (uint32_t *)ram;
     uint32_t *dst = (uint32_t *)ramBuff;
 

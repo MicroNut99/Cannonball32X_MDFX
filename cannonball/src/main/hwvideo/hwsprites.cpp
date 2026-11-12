@@ -53,6 +53,9 @@
 
 hwsprites::hwsprites()
 {
+#ifdef CD32X
+    ram = ram_a; ramBuff = ram_b;
+#endif
 }
 
 hwsprites::~hwsprites()
@@ -135,6 +138,9 @@ void hwsprites::write(const uint16_t adr, const uint16_t data)
 // Copy back buffer to main ram, ready for blit
 void hwsprites::swap()
 {
+#ifdef CD32X
+    { uint16_t* t = ram; ram = ramBuff; ramBuff = t; return; }     // (the halves change places: their pointers)
+#endif
     uint16_t *src = (uint16_t *)ram;
     uint16_t *dst = (uint16_t *)ramBuff;
 

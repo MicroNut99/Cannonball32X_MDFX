@@ -37,7 +37,15 @@ private:
 #endif
     
     // Two halves of RAM
+#ifdef CD32X
+    // CD32X: the halves change places by their pointers (swap), not word by word (0.7 ms of every tick on the SH2)
+    uint16_t ram_a[SPRITE_RAM_SIZE];
+    uint16_t ram_b[SPRITE_RAM_SIZE];
+    uint16_t* ram;
+    uint16_t* ramBuff;
+#else
     uint16_t ram[SPRITE_RAM_SIZE];
     uint16_t ramBuff[SPRITE_RAM_SIZE];
+#endif
 };
 

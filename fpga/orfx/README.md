@@ -32,4 +32,7 @@ the core from a register that changes 80 ns or more after the address, the memor
 pictures (a third of the words to copy), the picture's sum checked by the game (`E<n>/<m>` on the status line).
 Verilator: every picture, line table and sum equal to the model's with words lost, read twice, strays, the slave
 copying and the address moving on 40-100 ns before the data is taken; a picture word is there 200 ns after its
-address at the latest (the 32X allows 348).
+address at the latest (the 32X allows 348). Kit 12's core built: rbf md5 `ce861f950b9a0f8d0575c6fa738555e0`,
+9,624 LEs, every slack positive. **The V10 disc**: 10 ms a picture of the game's own time gone (the status rows
+drawn only when their text changes, the stream's compare by blocks, two memory swaps by pointer) - 30 FPS through
+the race in ares at the console's timing, where V9 fell to 15.

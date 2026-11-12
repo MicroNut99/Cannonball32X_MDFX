@@ -39,8 +39,17 @@ private:
 #endif
 
     // Two halves of RAM
+#ifdef CD32X
+    // CD32X: the halves change places by their pointers (read_road_control), not word by word: the swap was
+    // 0.9 ms of every tick on the SH2 (2,048 words there and back)
+    uint16_t ram_a[ROAD_RAM_SIZE / 2];
+    uint16_t ram_b[ROAD_RAM_SIZE / 2];
+    uint16_t* ram;
+    uint16_t* ramBuff;
+#else
     uint16_t ram[ROAD_RAM_SIZE / 2];
     uint16_t ramBuff[ROAD_RAM_SIZE / 2];
+#endif
 
     void decode_road(const uint8_t*);
     void render_background_lores(uint16_t*);

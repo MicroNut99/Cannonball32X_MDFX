@@ -575,7 +575,8 @@ static bool fxInit()                        /* the key; is the core there? then 
       gFxPicBad the pictures still wrong after the third (those are not shown: the last picture stays);
     - the line table and the colours are read until two reads agree (gFxReread counts the others).
    The second status line shows E<wrong copies>; all three counts go to the debug core. */
-enum { FX_OVL_BASE = 0x100 + ORFX_RLE_MAX, FX_OVL_LINE = 324 };   /* the status rows' own run-length lines */
+enum { FX_OVL_BASE = 0x100 + ORFX_RLE_MAX, FX_OVL_LINE = 324 };   /* the status rows' own run-length lines (320
+                                                                     words each, on a 4-byte boundary) */
 static volatile int32_t gFxCopied = 0;
 static volatile uint32_t gFxPicErr = 0, gFxPicBad = 0, gFxSlaveReread = 0;
 static volatile uint32_t gFxVerify = 0, gFxFbErr = 0;   /* pipe bit 2: the frame buffer read back after the copy and
@@ -678,31 +679,52 @@ FAST static void slave_fx_copy()
     *UNCACHED(&gFxCopied) = kind;
 }
 
-/* a status row (26 or 27) on a run-length page: the whole row as its own run-length lines after the picture's room,
-   the page's line table pointed at them */
-static void overlay_rle(int row, const char* s)
+/* The status rows (26, 27) on a run-length page: each row as its own 8 lines after the picture's room (every pixel a
+   run of 1: 320 words a line), the page's line table pointed at them.
+   V10: a row is drawn into a page only when its text changed (it changes once a second), one row a picture at most.
+   Until V9 both rows were drawn into every picture: 5.2 ms of each - with the logic and the stream that was 34 ms, a
+   picture every 4 vblanks where 2 were in reach (ares at the console's timing; FINDINGS "30 FPS: the game's own
+   time"). Every picture now costs the 16 line-table words. */
+static char     gOvlText[2][41];            /* [0] row 27, [1] row 26 */
+static uint32_t gOvlTextVer = 1;            /* goes up when the text changes */
+static uint32_t gOvlPageVer[2][2];          /* [page][row]: the text drawn there (0: none) */
+
+FAST static void ovl_row(volatile uint16_t* fb, int row, const char* s)
 {
-    volatile uint16_t* fb = &MARS_FRAMEBUFFER;
+    static const uint32_t pair[4] = {       /* two pixels: two runs of 1 */
+        (uint32_t)SLOT_TEXT_BG << 16 | SLOT_TEXT_BG, (uint32_t)SLOT_TEXT_BG << 16 | SLOT_TEXT,
+        (uint32_t)SLOT_TEXT << 16 | SLOT_TEXT_BG,    (uint32_t)SLOT_TEXT << 16 | SLOT_TEXT };
     int len = 0; while (s[len] && len < 40) len++;
     for (int y = 0; y < 8; y++)
     {
-        uint32_t at = FX_OVL_BASE + (uint32_t)(((row & 1) * 8 + y) * FX_OVL_LINE);
-        volatile uint16_t* d = fb + at;
-        int cur = -1, n = 0;
+        volatile uint32_t* d = (volatile uint32_t*)(fb + FX_OVL_BASE + (uint32_t)(((row & 1) * 8 + y) * FX_OVL_LINE));
         for (int col = 0; col < 40; col++)
         {
             int ch = col < len ? (uint8_t)s[col] - 0x20 : 0;
             if (ch < 0 || ch >= (int)(sizeof(font8x8) / 8)) ch = 0;
-            uint8_t bits = font8x8[ch][y];
-            for (int x = 0; x < 8; x++, bits <<= 1)
-            {
-                int c = (bits & 0x80) ? SLOT_TEXT : SLOT_TEXT_BG;
-                if (c == cur && n < 256) n++;
-                else { if (n) *d++ = (uint16_t)((n - 1) << 8 | cur); cur = c; n = 1; }
-            }
+            const uint32_t bits = font8x8[ch][y];
+            d[0] = pair[bits >> 6 & 3]; d[1] = pair[bits >> 4 & 3]; d[2] = pair[bits >> 2 & 3]; d[3] = pair[bits & 3];
+            d += 4;
         }
-        *d = (uint16_t)((n - 1) << 8 | cur);
-        fb[row * 8 + y] = (uint16_t)at;
+    }
+}
+
+static void fx_status_rle()                 /* on the page being filled (the one not shown) */
+{
+    volatile uint16_t* fb = &MARS_FRAMEBUFFER;
+    const int pg = (pageIndex ^ 1) & 1;
+    int budget = 1;
+    for (int r = 0; r < 2; r++)
+    {
+        const int row = 27 - r;
+        if (gOvlPageVer[pg][r] != gOvlTextVer && (budget || gOvlPageVer[pg][r] == 0))
+        {
+            if (gOvlPageVer[pg][r] != 0) budget--;      /* (a row never drawn on this page: at once) */
+            ovl_row(fb, row, gOvlText[r]);
+            gOvlPageVer[pg][r] = gOvlTextVer;
+        }
+        for (int y = 0; y < 8; y++)
+            fb[row * 8 + y] = (uint16_t)(FX_OVL_BASE + (uint32_t)(((row & 1) * 8 + y) * FX_OVL_LINE));
     }
 }
 
@@ -712,6 +734,7 @@ static int32_t gFxDispMode = 0;             /* the display's mode now: 0 packed 
 static void fx_plain_screen()
 {
     for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}
+    gOvlPageVer[0][0] = gOvlPageVer[0][1] = gOvlPageVer[1][0] = gOvlPageVer[1][1] = 0;   /* (the rows: drawn again) */
     for (int k = 0; k < 2; k++)
     {
         pageWait();
@@ -1165,7 +1188,16 @@ int main()
 #endif
 
     uint16_t pad = 0, padOld = 0;
-    bool showStatus = true;
+    int showStatus = 1;                     /* Z: 1 the status lines, 2 the loop's other parts on the upper one, 0 none */
+#if CB_FX
+    /* the loop's parts nothing else measures (V10: L + S = 28 ms held 15 FPS in the race): the Sub-CPU talk of a tick
+       (pad, effects, music), the wait for a tick to come due, the status rows, the wait for the flip, the colours
+       and SHOW - a picture's worth each, averaged over a second like the rest */
+    uint32_t fxPadSum = 0, fxTopSum = 0, fxOvlSum = 0, fxFlipSum = 0, fxPalSum = 0;
+    int32_t fxPadShow = 0, fxTopShow = 0, fxOvlShow = 0, fxFlipShow = 0, fxPalShow = 0;
+    bool fxTextDue = true;                  /* the status rows' text is to be made again */
+    int32_t fxTextKind = -1;
+#endif
 #if CB_MENU
     bool menuReq = false;                   /* START held half a second in a race */
 #endif
@@ -1176,11 +1208,20 @@ int main()
     while (1)
     {
         int32_t due;
+#if CB_FX
+        const uint32_t tTop = now();
+#endif
         while ((due = (gFrameIndex - lastTick) >> 1) < 1) {}
         if (due > 2) { lastTick = gFrameIndex - 4; due = 2; }   /* too far behind: let time go */
+#if CB_FX
+        fxTopSum += now() - tTop;
+#endif
 
         for (int i = 0; i < due; i++)
         {
+#if CB_FX
+            const uint32_t tPad = now();
+#endif
             MARS_SYS_COMM2 = 0;
 #if CB_SFX
             if (gSfxN)                      /* an effect rides on the pad request (COMM0's high byte) */
@@ -1195,12 +1236,18 @@ int main()
             cdCmd(CD_CMD_GET_PAD);
             pad = MARS_SYS_COMM8;
             if ((pad & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE) pad = 0;
-            if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z)) showStatus = !showStatus;
+            if ((pad & SEGA_CTRL_Z) && !(padOld & SEGA_CTRL_Z))
+            {
+                showStatus = showStatus == 1 ? 2 : showStatus == 2 ? 0 : 1;
+#if CB_FX
+                fxTextDue = true;
+#endif
+            }
 #if CB_ORDBG
             if ((pad & SEGA_CTRL_X) && !(padOld & SEGA_CTRL_X)) showPanel = !showPanel;
 #endif
 #if CB_FX
-            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && g_fx) fxPipe = (fxPipe + 1) & 7;
+            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && g_fx) { fxPipe = (fxPipe + 1) & 7; fxTextDue = true; }
             else
 #endif
             if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && !slaveFailed)
@@ -1219,13 +1266,22 @@ int main()
 #endif
 
             uint32_t t0 = now();
+#if CB_FX
+            fxPadSum += t0 - tPad;
+#endif
             cb_tick(pad);
             tickSum += now() - t0; tickN++;
+#if CB_FX
+            const uint32_t tMus = now();
+#endif
 #if CB_MENU && CB_MUSIC
             attractMusic();
 #endif
 #if CB_MUSIC || CB_SFX
             musicService();
+#endif
+#if CB_FX
+            fxPadSum += now() - tMus;
 #endif
             lastTick += 2;
         }
@@ -1271,15 +1327,31 @@ int main()
             const int32_t kind = *UNCACHED(&gFxCopied);        /* the page the slave filled: 0 plain, 1 run-length */
             if (fxShown && kind != 2)       /* the copied picture: the status lines on it, then show it */
             {
-                if (showStatus)
+                const uint32_t tOvl = now();
+                if (showStatus && (fxTextDue || kind != fxTextKind))   /* the rows' text: once a second, and when
+                                                                          a key or the kind of picture changed it */
                 {
-                    char b[41], *p = putStr(b, "FPS"); p = putDec(p, fps, 3);
+                    fxTextDue = false; fxTextKind = kind;
+                    gOvlTextVer++;
+                    char* b = gOvlText[0];
+                    char* p = putStr(b, "FPS"); p = putDec(p, fps, 3);
                     p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
                     p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 6);
                     p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
                     p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 6);
                     *p = 0;
-                    if (kind) overlay_rle(27, b); else overlay(27, b);
+                    b = gOvlText[1];
+                    if (showStatus == 2)        /* the loop's other parts (ms a picture) */
+                    {
+                        p = putStr(b, "PAD"); p = putMs(p, fxPadShow);
+                        p = putStr(p, "TOP"); p = putMs(p, fxTopShow);
+                        p = putStr(p, "OVL"); p = putMs(p, fxOvlShow);
+                        p = putStr(p, "FLP"); p = putMs(p, fxFlipShow);
+                        p = putStr(p, "PAL"); p = putMs(p, fxPalShow);
+                        *p = 0;
+                    }
+                    else
+                    {
                     p = putStr(b, "SEND"); p = putMs(p, fxSendShow);
                     p = putStr(p, " W.FPGA"); p = putMs(p, fxWaitShow);
                     p = putStr(p, " W.COPY"); p = putMs(p, fxCopyShow);
@@ -1292,13 +1364,22 @@ int main()
                         p = putStr(p, "/"); p = putDec(p, (int32_t)(bad > 9 ? 9 : bad), 1);
                     }
                     *p = 0;
-                    if (kind) overlay_rle(26, b); else overlay(26, b);
+                    }
+                }
+                if (showStatus)
+                {
+                    if (kind) fx_status_rle();
+                    else { overlay(27, gOvlText[0]); overlay(26, gOvlText[1]); }
                 }
 #if CB_ORDBG
                 if (showPanel && kind == 0) drawPanel(fps);     /* (the panel: on plain pages; they are asked for) */
 #endif
+                const uint32_t tFlip = now();
+                fxOvlSum += tFlip - tOvl;
                 pageFlip();
                 pageWait();
+                const uint32_t tPal = now();
+                fxFlipSum += tPal - tFlip;
                 if (kind != gFxDispMode)    /* (the page is in: its display mode, valid from the next line) */
                 {
                     MARS_VDP_DISPMODE = MARS_224_LINES | (kind ? MARS_VDP_MODE_RLE : MARS_VDP_MODE_256);
@@ -1309,6 +1390,7 @@ int main()
 #if CB_ORDBG
                 ordbg_frame();
 #endif
+                fxPalSum += now() - tPal;
             }
             fxShown = false;
             const uint16_t copyCmd = MARS_CMD_FXCOPY;
@@ -1354,6 +1436,10 @@ int main()
                 fxSendShow = tenthsMs(fxSendSum / dn); fxWaitShow = tenthsMs(fxWaitSum / dn);
                 fxCopyShow = tenthsMs(fxCopySum / dn); fxWordsShow = (int32_t)(fxWordsSum / dn);
                 fxSendSum = fxWaitSum = fxCopySum = fxWordsSum = 0;
+                fxPadShow = tenthsMs(fxPadSum / dn); fxTopShow = tenthsMs(fxTopSum / dn); fxOvlShow = tenthsMs(fxOvlSum / dn);
+                fxFlipShow = tenthsMs(fxFlipSum / dn); fxPalShow = tenthsMs(fxPalSum / dn);
+                fxPadSum = fxTopSum = fxOvlSum = fxFlipSum = fxPalSum = 0;
+                fxTextDue = true;
                 tickSum = drawSum = tickN = drawN = 0;
 #if CB_ORDBG
                 if (g_ordbg)                /* PR = send, BG = wait for the core, TL = wait for the copy (0.1 ms),
