@@ -410,3 +410,11 @@ SH2s draw.
    sent while the core draws.
 3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
 4. The status lines off unless asked for (Z shows them), once the speed is settled.
+5. Traps not there yet (nothing has shown these faults; they are the two memories whose contents nothing checks):
+   - the graphics in the second PSRAM as the core reads them (a wrong word = wrong sprite or tile pixels): a sum at
+     LOAD (688,128 words at 7 clocks: 96 ms) in two status words, the packer's sum of the same bytes in the
+     launcher's mark, the game compares;
+   - tile RAM in the SRAM (a stray write stays until the game writes that word again - run 10's stray tiles): a
+     command that adds its 32,768 words up (2.6 ms), the game compares with its shadow copy's sum once a second and
+     sends tile RAM again when they differ.
+6. High scores: `Config::save_scores` is empty; the EverDrive's battery RAM is bank 31 (the BootCamp's edsave kits).
