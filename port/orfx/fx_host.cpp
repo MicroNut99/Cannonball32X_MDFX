@@ -145,7 +145,8 @@ int main(int argc, char** argv)
     fx.line13 = got;
     orfx_bind(put, 0, state);
     orfx_mark_all();
-    uint32_t skipped = 0;
+    uint32_t skipped = 0, rle_frames = 0, rle_worst = 0, rle_ovf = 0;
+    uint64_t rle_words = 0;
     bool sent = false;
 
     uint32_t worst_cyc = 0, sum_cyc = 0, worst_words = 0, sum_words = 0, bad_frames = 0, worst_slots = 0, ovf = 0;
@@ -163,13 +164,36 @@ int main(int argc, char** argv)
         nwords = 0;
         if (sent && orfx_frame_done() < 0) { printf("frame %d: the core lost\n", i); return 3; }
         int fr0 = fx.frames;
-        if (!orfx_send_frame(i & 1)) { printf("frame %d: the core could not be brought in step\n", i); return 3; }
+        /* run-length pictures (FX_RLE=0: none), every 16th frame a plain one so the benches see both */
+        static const bool rle_on = !(getenv("FX_RLE") && atoi(getenv("FX_RLE")) == 0);
+        const int rle = rle_on && (i & 15) != 15;
+        if (!orfx_send_frame((i & 1) | rle << 1)) { printf("frame %d: the core could not be brought in step\n", i); return 3; }
         sent = true;
         reference();
         if (fx.frames == fr0) { skipped++; continue; }   /* not drawn (a word lost): the next frame again */
         int diffs = 0, first = -1;
         for (int p = 0; p < ORFX_W * ORFX_H; p++)
             if ((ref[p] & 0x1fff) != got[p]) { if (first < 0) first = p; diffs++; }
+        if (fx.lt[i & 1][225] & 1)              /* a run-length picture: as the 32X shows it, against the slots */
+        {
+            static uint32_t rle_bad = 0;
+            const uint8_t* pc = fx.pic[i & 1];
+            rle_frames++; rle_words += fx.lt[i & 1][224];
+            if (fx.lt[i & 1][224] > rle_worst) rle_worst = fx.lt[i & 1][224];
+            for (int y = 0; y < ORFX_H && !(fx.lt[i & 1][225] & 2); y++)
+            {
+                uint32_t a = fx.lt[i & 1][y];
+                for (int x = 0; x < ORFX_W; )
+                {
+                    uint32_t w = (uint32_t)(pc[2 * a] << 8 | pc[2 * a + 1]); a++;
+                    for (uint32_t k = 0; k <= (w >> 8) && x < ORFX_W; k++, x++)
+                        if ((w & 0xff) != fx.rawpic[y * ORFX_W + x]) { diffs++; if (rle_bad++ < 5) printf("frame %d: run-length picture wrong at x %d y %d\n", i, x, y); }
+                }
+                if (a != (y == ORFX_H - 1 ? fx.lt[i & 1][224] : fx.lt[i & 1][y + 1]) && rle_bad++ < 5)
+                    { diffs++; printf("frame %d: line %d of the run-length picture does not end where the next starts\n", i, y); }
+            }
+            if (fx.lt[i & 1][225] & 2) rle_ovf++;
+        }
         if (diffs)
         {
             bad_frames++;
@@ -203,6 +227,8 @@ int main(int argc, char** argv)
            sum_cyc / 50000.0 / frames, worst_cyc / 50000.0, worst_cyc_frame);
     printf("words sent a frame: average %u, worst %u (frame %d, not the first)\n", sum_words / frames, worst_words, worst_words_frame);
     printf("palette slots: worst %u of 253, colours without a slot %u\n", worst_slots, ovf);
+    printf("run-length pictures: %u frames, %llu words a frame on average, %u the most (a plain one: 35840), %u did not fit\n",
+           rle_frames, (unsigned long long)(rle_frames ? rle_words / rle_frames : 0), rle_worst, rle_ovf);
     printf("bus: %u words lost (gap=%u pair=%u dup=%u), %u read twice; units failed %u, frames not drawn %u; "
            "units %u, sent again %u\n", n_lost, f_gap, f_pair, f_dup, fx.n_dup, fx.n_bad, skipped,
            orfx_n_units, orfx_n_retry);

@@ -116,7 +116,7 @@ bool g_ordbg = false;
 #define MARS_CMD_PARK         0x7A60        /* master -> slave: wait in SDRAM (OpenLara CD32X EDCD's numbers) */
 #define MARS_CMD_PARK_ACK     0x7A61        /* slave -> master: parked; stays while COMM4 holds this */
 #define MARS_CMD_FXCOPY       0x4658        /* slave: copy the FPGA's finished picture into the frame buffer (M6) */
-#define MARS_CMD_FXCOPY_T     0x4659        /* the same, read cache-through a long word at a time (pipe bit 0) */
+
 #define PACK_MARK             0x2207FFE0u   /* tools/or_sdpack.py: "ORPK", length, CRC-32, ~CRC-32 */
 #endif
 #define FRAME_WIDTH           320
@@ -139,7 +139,6 @@ extern "C" void sec_dma1_handler()
 FAST static void slave_bands();
 #if CB_FX
 FAST static void slave_fx_copy();
-FAST static void slave_fx_copy_through();
 #endif
 #if CB_EDCD
 /* runs from SDRAM with interrupts masked: spin while (*reg == value) == whileEqual (bounded); ack != 0 is
@@ -182,8 +181,6 @@ extern "C" void secondary()
 #if CB_FX
         else if (cmd == MARS_CMD_FXCOPY)
             slave_fx_copy();
-        else if (cmd == MARS_CMD_FXCOPY_T)
-            slave_fx_copy_through();
 #endif
         MARS_SYS_COMM4 = 0;
     }
@@ -458,6 +455,7 @@ static uint32_t gFxToggle;                  /* A17 of the command window: altern
 static uint16_t gFxKey;                     /* the scramble: k += ORFX_KEY_STEP before each word, the word ^ k */
 static uint32_t gFxWords;
 static uint16_t gFxPal[256];                /* the shown picture's slot colours (the slave reads them) */
+static bool     gFxRle = false;             /* the core can draw run-length pictures */
 
 FAST static void fx_put(uint32_t w)         /* one word of the stream: a read of the command window (or SYNC) */
 {
@@ -539,44 +537,111 @@ static bool fxInit()                        /* the key; is the core there? then 
     fx_put(ORFX_SYNC_WORD);
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
+    gFxRle = (FX_STATUS(2) & 8) != 0;       /* (status bit 3: the core draws run-length pictures) */
     orfx_bind(fx_put, fx_putn, fx_state);
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
 }
 
-/* slave: the finished picture (320 x 224 bytes, cart PIC_BASE) into the frame buffer, cache line by cache line,
-   and its 256 slot colours */
+/* slave: the finished picture (cart PIC_BASE) into the frame buffer, cache line by cache line, and its 256 slot
+   colours. The core's line table says which kind it is (ORFX_PIC_LT word 225): 320 x 224 bytes, or a run-length
+   picture - a third of the words on average (both SH2s share one bus: 35,840 words a frame held the game at 15 FPS,
+   run 11). The frame buffer's own line table is written for the kind every time; gFxCopied tells the master which
+   display mode goes with this page (2: a run-length picture that did not fit - not to be shown). */
+enum { FX_OVL_BASE = 0x100 + ORFX_RLE_MAX, FX_OVL_LINE = 324 };   /* the status rows' own run-length lines */
+static volatile int32_t gFxCopied = 0;
 FAST static void slave_fx_copy()
 {
     CacheClear();                           /* a new picture behind the same addresses */
+    const volatile uint16_t* lt = (const volatile uint16_t*)FX_CART(ORFX_PIC_LT);
+    volatile uint16_t* tab = &MARS_FRAMEBUFFER;
     const uint32_t* src = (const uint32_t*)(0x02000000u + ORFX_PIC_BASE);
-    for (int y = 0; y < S16_HEIGHT; y++)
+    const uint16_t flags = lt[225];
+    int32_t kind = 0;
+    if (flags & 1)                          /* run-length: each line where the core says, then its words */
     {
-        volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
-        for (int x = 0; x < S16_WIDTH / 4; x += 4, src += 4)
+        uint32_t words = lt[224];
+        if ((flags & 2) || words > ORFX_RLE_MAX) kind = 2;
+        else
         {
-            uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
-            dst[x] = a; dst[x + 1] = b; dst[x + 2] = c; dst[x + 3] = d;
+            uint16_t last = 0;
+            for (int y = 0; y < FRAME_HEIGHT; y++) { last = (uint16_t)(0x100 + lt[y]); tab[y] = last; }
+            for (int y = FRAME_HEIGHT; y < 256; y++) tab[y] = last;
+            volatile uint32_t* dst = (volatile uint32_t*)(tab + 0x100);
+            for (uint32_t i = 0; i < (words + 1) / 2; i += 4, src += 4)
+            {
+                uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
+                dst[i] = a; dst[i + 1] = b; dst[i + 2] = c; dst[i + 3] = d;
+            }
+            kind = 1;
+        }
+    }
+    else
+    {
+        for (int y = 0; y < 256; y++)
+            tab[y] = (uint16_t)(0x100 + (y < FRAME_HEIGHT ? y : FRAME_HEIGHT - 1) * (FRAME_WIDTH / 2));
+        for (int y = 0; y < S16_HEIGHT; y++)
+        {
+            volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
+            for (int x = 0; x < S16_WIDTH / 4; x += 4, src += 4)
+            {
+                uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
+                dst[x] = a; dst[x + 1] = b; dst[x + 2] = c; dst[x + 3] = d;
+            }
         }
     }
     const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
     uint16_t* q = UNCACHED(&gFxPal[0]);
     for (int i = 0; i < 256; i++) q[i] = p[i];
+    *UNCACHED(&gFxCopied) = kind;
 }
 
-/* the same without the cache: a long word (two cart reads) at a time, so the master's own cart reads (its code,
-   the stream) wait for two reads at most, not for a cache line of eight */
-FAST static void slave_fx_copy_through()
+/* a status row (26 or 27) on a run-length page: the whole row as its own run-length lines after the picture's room,
+   the page's line table pointed at them */
+static void overlay_rle(int row, const char* s)
 {
-    const volatile uint32_t* src = (const volatile uint32_t*)FX_CART(ORFX_PIC_BASE);
-    for (int y = 0; y < S16_HEIGHT; y++)
+    volatile uint16_t* fb = &MARS_FRAMEBUFFER;
+    int len = 0; while (s[len] && len < 40) len++;
+    for (int y = 0; y < 8; y++)
     {
-        volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
-        for (int x = 0; x < S16_WIDTH / 4; x++) dst[x] = *src++;
+        uint32_t at = FX_OVL_BASE + (uint32_t)(((row & 1) * 8 + y) * FX_OVL_LINE);
+        volatile uint16_t* d = fb + at;
+        int cur = -1, n = 0;
+        for (int col = 0; col < 40; col++)
+        {
+            int ch = col < len ? (uint8_t)s[col] - 0x20 : 0;
+            if (ch < 0 || ch >= (int)(sizeof(font8x8) / 8)) ch = 0;
+            uint8_t bits = font8x8[ch][y];
+            for (int x = 0; x < 8; x++, bits <<= 1)
+            {
+                int c = (bits & 0x80) ? SLOT_TEXT : SLOT_TEXT_BG;
+                if (c == cur && n < 256) n++;
+                else { if (n) *d++ = (uint16_t)((n - 1) << 8 | cur); cur = c; n = 1; }
+            }
+        }
+        *d = (uint16_t)((n - 1) << 8 | cur);
+        fb[row * 8 + y] = (uint16_t)at;
     }
-    const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
-    uint16_t* q = UNCACHED(&gFxPal[0]);
-    for (int i = 0; i < 256; i++) q[i] = p[i];
+}
+
+static int32_t gFxDispMode = 0;             /* the display's mode now: 0 packed pixels, 1 run length */
+/* both pages back to plain 320 x 224 bytes, black, the display to packed pixels (before anything else draws: the
+   options window, the SH2s' own renderer) */
+static void fx_plain_screen()
+{
+    for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}
+    for (int k = 0; k < 2; k++)
+    {
+        pageWait();
+        volatile uint16_t* tab = &MARS_FRAMEBUFFER;
+        for (int y = 0; y < 256; y++)
+            tab[y] = (uint16_t)(0x100 + (y < FRAME_HEIGHT ? y : FRAME_HEIGHT - 1) * (FRAME_WIDTH / 2));
+        fill(0, FRAME_HEIGHT, SLOT_TEXT_BG);
+        pageFlip();
+        pageWait();
+        if (k == 0) MARS_VDP_DISPMODE = MARS_224_LINES | MARS_VDP_MODE_256;
+    }
+    gFxDispMode = 0;
 }
 
 static void fx_palette_to_cram()
@@ -1008,9 +1073,10 @@ int main()
     int32_t fxBuf = 0, fxDrawn = -1;                /* the buffer the next GO draws into; the last one drawn */
     bool fxShown = false;                           /* the slave copied a picture into the back buffer */
     bool fxSent = false;                            /* a frame was sent (orfx_frame_done says if it was drawn) */
-    int32_t fxPipe = 0;                             /* Y cycles it (to measure on the console): bit 0 the slave copies
-                                                       cache-through (FXCOPY_T), bit 1 the stream and GO go before the
-                                                       copy starts, not after */
+    int32_t fxPipe = 0;                             /* Y cycles it (to measure on the console): bit 0 plain pictures
+                                                       (no run-length), bit 1 the stream and GO go before the copy
+                                                       starts, not after */
+    int32_t fxCopyWords = 0;                        /* the words of the picture being copied */
     uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
     int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
 #endif
@@ -1085,6 +1151,9 @@ int main()
         if (menuReq)                        /* the options window: the game stops under it */
         {
             menuReq = false;
+#if CB_FX
+            if (g_fx) { fx_plain_screen(); fxShown = false; }   /* (the window draws plain pages) */
+#endif
             optionsMenu();
             lastTick = gFrameIndex;         /* the game goes on from where it stopped */
             secFrame = gFrameIndex; pictures = 0;
@@ -1108,6 +1177,7 @@ int main()
                 if (g_ordbg) fx_post_state();
 #endif
                 if (MARS_SYS_COMM4 != 0) { useSlave = false; slaveFailed = true; }
+                else fx_plain_screen();
                 g_fx = false;               /* the SH2s draw from now on */
                 CacheClear();
                 continue;
@@ -1115,7 +1185,8 @@ int main()
             fxWaitSum += t2 - t1; fxCopySum += t3 - t2;
             if (done == 0) { fxBuf = fxDrawn; fxDrawn = -1; }  /* its unit arrived wrong: not drawn, nothing written;
                                                               that buffer again, nothing new to show */
-            if (fxShown)                    /* the copied picture: the status lines on it, then show it */
+            const int32_t kind = *UNCACHED(&gFxCopied);        /* the page the slave filled: 0 plain, 1 run-length */
+            if (fxShown && kind != 2)       /* the copied picture: the status lines on it, then show it */
             {
                 if (showStatus)
                 {
@@ -1123,19 +1194,25 @@ int main()
                     p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
                     p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 6);
                     p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
+                    p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 6);
                     *p = 0;
-                    overlay(27, b);
+                    if (kind) overlay_rle(27, b); else overlay(27, b);
                     p = putStr(b, "SEND"); p = putMs(p, fxSendShow);
                     p = putStr(p, " W.FPGA"); p = putMs(p, fxWaitShow);
                     p = putStr(p, " W.COPY"); p = putMs(p, fxCopyShow);
                     *p = 0;
-                    overlay(26, b);
+                    if (kind) overlay_rle(26, b); else overlay(26, b);
                 }
 #if CB_ORDBG
-                if (showPanel) drawPanel(fps);
+                if (showPanel && kind == 0) drawPanel(fps);     /* (the panel: on plain pages; they are asked for) */
 #endif
                 pageFlip();
                 pageWait();
+                if (kind != gFxDispMode)    /* (the page is in: its display mode, valid from the next line) */
+                {
+                    MARS_VDP_DISPMODE = MARS_224_LINES | (kind ? MARS_VDP_MODE_RLE : MARS_VDP_MODE_256);
+                    gFxDispMode = kind;
+                }
                 fx_palette_to_cram();
                 pictures++;
 #if CB_ORDBG
@@ -1143,22 +1220,29 @@ int main()
 #endif
             }
             fxShown = false;
-            const uint16_t copyCmd = (fxPipe & 1) ? MARS_CMD_FXCOPY_T : MARS_CMD_FXCOPY;
+            const uint16_t copyCmd = MARS_CMD_FXCOPY;
             if (fxDrawn >= 0)               /* the picture just drawn: the console reads it; the slave copies it */
             {
                 fx_show(fxDrawn);
+                fxCopyWords = (FX_STATUS(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * 224) : ORFX_RLE_MAX;
                 if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
                 fxShown = true;
             }
             uint32_t t4 = now();
             gFxWords = 0;
-            if (!orfx_send_frame(fxBuf))    /* this frame's video state in checked units, then GO: the core draws */
+            /* a run-length picture unless the core cannot (kit 10 and before), pipe bit 0 says plain, or the debug
+               panel (plain rows) is up */
+            int rle = gFxRle && !(fxPipe & 1);
+#if CB_ORDBG
+            if (showPanel) rle = 0;
+#endif
+            if (!orfx_send_frame(fxBuf | rle << 1))   /* this frame's video state in checked units, then GO */
             {
                 CD_STATE(0x4B6C);           /* 4B6C: a unit wrong 32 times - the bus loses too many words */
 #if CB_ORDBG
                 if (g_ordbg) fx_post_state();
 #endif
-                for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}
+                fx_plain_screen();
                 g_fx = false;
                 CacheClear();
                 continue;
@@ -1195,7 +1279,8 @@ int main()
                     ordbg_val(ORDBG_V_PR + 6, FX_STATUS(4));          /* its last frame's time, 20 us units */
                     ordbg_val(ORDBG_V_WAIT, (uint16_t)orfx_n_retry);  /* units sent again (in all) */
                     ordbg_val(ORDBG_V_BANDS, (uint16_t)orfx_n_skipped);   /* frames not drawn (in all) */
-                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4));
+                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4 | gFxDispMode << 6));
+                    ordbg_val(ORDBG_V_COLOURS, (uint16_t)fxCopyWords);   /* the picture's words (35,840 plain) */
                     ordbg_val(ORDBG_V_PAD, pad);
                     ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);
                 }

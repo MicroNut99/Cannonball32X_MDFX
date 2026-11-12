@@ -203,6 +203,30 @@ Checked:
   for a memory the core only reads, and wrong for one it writes.** And a bench with ideal memories proves the logic,
   not the pins: give the bench the memory's own rules as traps.
 
+## Run 11 (kit 10's core 3889131a, V7 disc, started from the SD card, 12 Nov 02:26): the picture clean, still 15 FPS
+
+- **No stray tile, no speck, in any scene of the owner's videos**: the SRAM's pins from registers were the cure. And
+  no wrong pixels every 16: the console takes the picture's first word of a burst late enough (20-40 ns more).
+- **Still 15 FPS in the race** (P0): SEND 7.8 ms at 228 words, 15.1 at 2,440 (7 ms that do not depend on the
+  words + 3.3 us a word), and **the logic went from 17-21 ms to 22-27 ms a tick**. The stream got shorter, so the
+  slave's copy of the picture now runs into the next tick's logic - and slows it. **The 32X has one bus for both
+  SH2s** (the cart, the SDRAM, the frame buffer): the slave copying 35,840 words from the cart and writing them to
+  the frame buffer keeps that bus busy for ~17 ms a frame, and everything the master does outside its 4 KB cache
+  waits behind it. Logic + stream + copy is ~38 ms of work that only partly overlaps: over one frame, whatever the
+  order. (ares has no shared bus: 30 FPS there. README-FPGA-FINDINGS section 7, item 2.)
+- **V8 / kit 11: the picture as the 32X's run length mode.** The core's output unit also makes runs
+  ((pixels - 1) << 8 | slot; a run ends where the slot changes, at 256 pixels, at the line's end) and a line table
+  (0x3D2400: each line's first word, the words in all, flags); GO + 2 asks for it. The slave copies those words and
+  writes the frame buffer's line table; the master sets the display's mode when the page comes in. Measured on the
+  PC over 3,600 frames of the game: **11,300 words a frame on average, 22,008 the most, against 35,840** - a third
+  of the bus time, and of the core's SRAM writes. A picture over 35,840 words is flagged and not shown (none seen).
+  The status rows are their own run-length lines; the debug panel and the options window use plain pages
+  (`fx_plain_screen`). Y: P0 run-length, P1 plain, P2/P3 the same with the stream before the copy.
+  The PC bench decodes every run-length picture against the slots (3,375 frames equal); Verilator: 400 frames with
+  every fault (375 run-length), the line table read through the console, 0 SRAM pin traps; ares shows it through the
+  32X's own run length mode: the right picture, "wait copy" 0.
+- An old core with the V8 disc: status bit 3 is 0, the game asks for plain pictures as before.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |

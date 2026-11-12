@@ -90,6 +90,7 @@ static uint16_t con_read(uint32_t a, bool hold)
 static void con_idle(int n) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; for (int i = 0; i < n; i++) tick(); }
 
 static uint32_t copy_done_at = 0;
+static int rle_frames = 0, lt_bad = 0;
 static uint32_t tog = 0;
 static uint16_t key = 0;
 static int dropped = 0;
@@ -224,10 +225,21 @@ int main(int argc, char** argv)
         // the picture, from the SRAM model
         uint32_t base = buf ? 0x10000 : 0;
         int diffs = 0, first = -1;
-        for (int i = 0; i < ORFX_W * ORFX_H; i += 2) {
+        const bool rle = (m.lt[buf][225] & 1) != 0;             // a run-length picture: its words, no more
+        const int nbytes = rle ? 2 * m.lt[buf][224] : ORFX_W * ORFX_H;
+        if (rle) rle_frames++;
+        for (int i = 0; i < nbytes; i += 2) {
             uint16_t w = sram[base + i / 2];
             if ((w >> 8) != m.pic[buf][i]) { if (first < 0) first = i; diffs++; }
             if ((w & 0xff) != m.pic[buf][i + 1]) { if (first < 0) first = i + 1; diffs++; }
+        }
+        if (diffs && rle && getenv("RLEDBG")) {
+            int w0 = first / 2, y = 0; while (y < 223 && m.lt[buf][y + 1] <= w0) y++;
+            printf("frame %d: first wrong word %d (line %d starts at %u, total %u)\n  core :", frame, w0, y, m.lt[buf][y], m.lt[buf][224]);
+            for (int k = -4; k < 8; k++) printf(" %04x", sram[base + w0 + k]);
+            printf("\n  model:");
+            for (int k = -4; k < 8; k++) printf(" %02x%02x", m.pic[buf][2 * (w0 + k)], m.pic[buf][2 * (w0 + k) + 1]);
+            printf("\n");
         }
         // the colours and the picture through the console's reads, every 25th frame (and the first two)
         bool full = frame < 2 || frame % 25 == 0;
@@ -235,11 +247,18 @@ int main(int argc, char** argv)
         if (full) {
             for (int k = 0; k < 8 && ((status() >> 4) & 1) != buf; k++) { sync_rd(); put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); }
             orfx_sync(&m); orfx_word(&m, (uint16_t)(ORFX_OP_SHOW | buf)); shown = buf;
-            for (int i = 0; i < ORFX_W * ORFX_H; i += 2) {
+            for (int i = 0; i < nbytes; i += 2) {
                 uint16_t w = con_read(ORFX_PIC_BASE + i, (i & 15) != 14);
                 if ((w >> 8) != m.pic[buf][i] || (w & 0xff) != m.pic[buf][i + 1]) cdiffs++;
             }
             con_idle(2);
+        }
+        if (full || rle)                                        // the line table (0x3D2400), as the slave reads it
+        {
+            if (!full) { for (int k = 0; k < 8 && ((status() >> 4) & 1) != buf; k++) { sync_rd(); put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); }
+                         orfx_sync(&m); orfx_word(&m, (uint16_t)(ORFX_OP_SHOW | buf)); shown = buf; }
+            for (int i = rle ? 0 : 224; i < 226; i++)
+                if (con_read(ORFX_PIC_LT + 2 * i, false) != m.lt[buf][i]) { cdiffs++; if (lt_bad++ < 5) printf("frame %d: line table word %d: the core %04x, the model %04x\n", frame, i, con_read(ORFX_PIC_LT + 2 * i, false), m.lt[buf][i]); }
         }
         int pdiffs = 0;
         for (int s = 1; s <= 253; s++) {
@@ -269,6 +288,7 @@ int main(int argc, char** argv)
     }
     printf("the core: %u words taken, %u read twice (dropped), %u units wrong (%d words dropped on purpose), %d units sent again\n",
            con_read(ORFX_STATUS + 26, false), con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false), dropped, retries);
+    printf("run-length pictures among them: %d\n", rle_frames);
     printf("SRAM pin traps (the address changing around WE): %u\n", sram_viol);
     printf("%s\n", (bad || sram_viol) ? "FAIL" : "PASS");
     delete top;

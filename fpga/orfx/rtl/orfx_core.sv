@@ -348,7 +348,7 @@ module orfx_core (
     reg        sel_pend;
     reg [15:0] sel_a;
     reg [11:0] data_left;
-    reg        go_req, go_buf, rendering;
+    reg        go_req, go_buf, go_rle, rendering;
     reg [15:0] e_w;
     reg        e_sync, e_gap, go_ok;
     reg        unit_bad, gap_seen, poison, fresh, chk_sok, show_p;
@@ -420,7 +420,7 @@ module orfx_core (
                     4'h1: begin sel_m <= e_w[2:0]; sel_pend <= 1'b1; end
                     4'h2: data_left <= e_w[11:0];
                     4'h3: begin                                 // only straight after a right CHECK
-                        if (go_ok) begin go_req <= 1'b1; go_buf <= e_w[0]; end
+                        if (go_ok) begin go_req <= 1'b1; go_buf <= e_w[0]; go_rle <= e_w[1]; end
                         else begin
                             if (!unit_bad) n_bad <= n_bad + 16'd1;
                             unit_bad <= 1'b1; p_n <= 9'd0;
@@ -485,9 +485,22 @@ module orfx_core (
     // o_go (a clock, when !o_busy): line o_y of picture buffer o_b, from line buffer o_lb: each pixel -> its slot (a
     // new colour: the next free slot, or the slot of an equal 32X colour), two pixels a word into the SRAM.
     // o_clear: the frame's start, the map and the hash to zero.
+    // o_m: a run-length picture (the 32X's run length mode: a word is (pixels - 1) << 8 | slot; a run ends where the
+    // slot changes, at 256 pixels and at the line's end): the words one after the other from the buffer's start
+    // (o_rp), each line's first word into the line table lt (the console reads it at 0x3D2400), after the last line
+    // the words in all (entry 224) and the flags (225: bit 0 run-length, bit 1 it did not fit in 35,840 words).
     reg        o_go, o_clear, o_busy, o_cleared;
     reg  [7:0] o_y;
-    reg        o_b, o_lb;
+    reg        o_b, o_lb, o_m;
+    reg [15:0] o_rp;                                            // the next word of the run-length picture
+    reg        o_rovf;
+    reg  [7:0] rl_s;                                            // the run: its slot, its pixels so far
+    reg  [8:0] rl_n;
+    reg        lt_we;
+    reg  [8:0] lt_wa;
+    reg [15:0] lt_wd;
+    wire [15:0] lt_q;
+    orfx_ram #(.AW(9), .DW(16)) mlt (.clk(clk), .we(lt_we), .wa(lt_wa), .wd(lt_wd), .ra({shown, addr[8:1]}), .rq(lt_q));
     reg  [8:0] o_x;
     reg [12:0] o_p;
     reg [14:0] o_c;
@@ -499,7 +512,8 @@ module orfx_core (
     reg  [3:0] o_st;
     reg [12:0] o_ccnt;
     localparam O_IDLE = 4'd0, O_RD = 4'd1, O_MAP = 4'd2, O_CHK = 4'd3, O_COL = 4'd4, O_H = 4'd5, O_HC = 4'd6,
-               O_EMIT = 4'd7, O_CLR = 4'd8;
+               O_EMIT = 4'd7, O_CLR = 4'd8, O_FL = 4'd9, O_E1 = 4'd10, O_E2 = 4'd11;
+    wire       o_room = !wq_full & !o_push & !e_push;
     function [14:0] p_shadow(input [14:0] c, input s);
         reg [14:0] t;
         t = s ? ({1'b0, c[14:1]} & 15'h3DEF) : c;
@@ -515,14 +529,18 @@ module orfx_core (
         sp_ra = {o_b, hash_q};
     end
     always @(posedge clk) begin
-        hash_we <= 1'b0; sp_we <= 1'b0; o_push <= 1'b0;
-        if (rst) begin o_busy <= 1'b0; o_st <= O_IDLE; o_cleared <= 1'b0; lbo_sel <= 1'b0; o_x <= 9'd0; end
+        hash_we <= 1'b0; sp_we <= 1'b0; o_push <= 1'b0; lt_we <= 1'b0;
+        if (rst) begin o_busy <= 1'b0; o_st <= O_IDLE; o_cleared <= 1'b0; lbo_sel <= 1'b0; o_x <= 9'd0; o_rp <= 16'd0; o_rovf <= 1'b0; end
         else case (o_st)
             O_IDLE: begin
-                if (o_clear) begin o_st <= O_CLR; o_ccnt <= 13'd0; o_busy <= 1'b1; o_cleared <= 1'b0; end
+                if (o_clear) begin
+                    o_st <= O_CLR; o_ccnt <= 13'd0; o_busy <= 1'b1; o_cleared <= 1'b0;
+                    o_rp <= 16'd0; o_rovf <= 1'b0;
+                end
                 else if (o_go) begin
                     o_busy <= 1'b1; o_x <= 9'd0; lbo_sel <= o_lb;
                     o_row <= {1'b0, o_y, 7'd0} + {3'd0, o_y, 5'd0};
+                    if (o_m) begin lt_we <= 1'b1; lt_wa <= {o_b, o_y}; lt_wd <= o_rp; end   // the line's first word
                     o_st <= O_RD;
                 end
             end
@@ -553,15 +571,52 @@ module orfx_core (
                 end else begin o_h <= o_h + 9'd1; o_st <= O_H; end  // hash_ra = the next
             end
             O_EMIT: begin
-                if (!o_x[0]) begin o_pair <= o_s; o_x <= o_x + 9'd1; o_st <= O_RD; end
-                else if (!wq_full & !o_push & !e_push) begin
+                if (o_m) begin                                  // run-length: this pixel into the run, or the run out
+                    if (o_x != 9'd0 & (o_s != rl_s | rl_n == 9'd256)) begin
+                        if (o_rp == 16'h8C00 | o_room) begin    // (no room left in the picture: counted, not written)
+                            if (o_rp == 16'h8C00) o_rovf <= 1'b1;
+                            else begin
+                                o_push <= 1'b1; o_wa <= {1'b0, o_b, o_rp}; o_wd <= {rl_n[7:0] - 8'd1, rl_s};
+                                o_rp <= o_rp + 16'd1;
+                            end
+                            rl_s <= o_s; rl_n <= 9'd1;
+                            if (o_x == 9'd319) o_st <= O_FL;
+                            else begin o_x <= o_x + 9'd1; o_st <= O_RD; end
+                        end
+                    end else begin
+                        if (o_x == 9'd0) begin rl_s <= o_s; rl_n <= 9'd1; end
+                        else rl_n <= rl_n + 9'd1;
+                        if (o_x == 9'd319) o_st <= O_FL;
+                        else begin o_x <= o_x + 9'd1; o_st <= O_RD; end
+                    end
+                end
+                else if (!o_x[0]) begin o_pair <= o_s; o_x <= o_x + 9'd1; o_st <= O_RD; end
+                else if (o_room) begin
                     o_push <= 1'b1;
                     o_wa <= {1'b0, o_b, o_row + {8'd0, o_x[8:1]}};
                     o_wd <= {o_pair, o_s};
                     o_x <= o_x + 9'd1;
-                    if (o_x == 9'd319) begin o_st <= O_IDLE; o_busy <= 1'b0; end
-                    else o_st <= O_RD;
+                    if (o_x != 9'd319) o_st <= O_RD;
+                    else if (o_y == 8'd223) o_st <= O_E1;
+                    else begin o_st <= O_IDLE; o_busy <= 1'b0; end
                 end
+            end
+            O_FL: if (o_rp == 16'h8C00 | o_room) begin          // the line's last run
+                if (o_rp == 16'h8C00) o_rovf <= 1'b1;
+                else begin
+                    o_push <= 1'b1; o_wa <= {1'b0, o_b, o_rp}; o_wd <= {rl_n[7:0] - 8'd1, rl_s};
+                    o_rp <= o_rp + 16'd1;
+                end
+                if (o_y == 8'd223) o_st <= O_E1;
+                else begin o_st <= O_IDLE; o_busy <= 1'b0; end
+            end
+            O_E1: begin                                         // after the last line: the words in all, the flags
+                lt_we <= 1'b1; lt_wa <= {o_b, 8'd224}; lt_wd <= o_m ? o_rp : 16'h8C00;
+                o_st <= O_E2;
+            end
+            O_E2: begin
+                lt_we <= 1'b1; lt_wa <= {o_b, 8'd225}; lt_wd <= {14'd0, o_rovf, o_m};
+                o_st <= O_IDLE; o_busy <= 1'b0;
             end
             default: o_st <= O_IDLE;
         endcase
@@ -583,7 +638,7 @@ module orfx_core (
     reg [1:0] sl_st;
     reg  [6:0] r_st;
     reg  [7:0] y;
-    reg        r_buf;
+    reg        r_buf, r_rle;
     reg  [9:0] r_div;
     reg [15:0] r_t20;
     reg  [8:0] fx;
@@ -742,7 +797,7 @@ module orfx_core (
     end
 
     assign st_busy = rendering | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 3'd0, shown, 1'b0, 1'b1, 1'b0, st_busy};
+    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 3'd0, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures
     assign st_frames = frames;
     assign st_time = time20;
 
@@ -764,7 +819,7 @@ module orfx_core (
             r_st <= R_IDLE; rendering <= 1'b0; frames <= 16'd0; time20 <= 16'd0; slots_last <= 16'd0;
             ovf_last <= 16'd0; lb_wsel <= 1'b0;
         end else case (r_st)
-            R_IDLE: if (go_req) begin rendering <= 1'b1; r_buf <= go_buf; r_div <= 10'd0; r_t20 <= 16'd0; r_st <= R_DRAIN; end
+            R_IDLE: if (go_req) begin rendering <= 1'b1; r_buf <= go_buf; r_rle <= go_rle; r_div <= 10'd0; r_t20 <= 16'd0; r_st <= R_DRAIN; end
             R_DRAIN: if (wq_empty & !sc_busy & !o_busy & !e_push) begin
                 o_clear <= 1'b1; tc_valid0 <= 1'b0; tc_valid1 <= 1'b0; s_d <= 7'd0; pl_n <= 7'd0;
                 r_st <= R_P0;
@@ -1003,7 +1058,7 @@ module orfx_core (
             end
             //----------------------------------------------------------------------- the line to the output unit
             R_HAND: if (!o_busy & !o_go & !d_busy & !d_go & !r_lb_we) begin
-                o_go <= 1'b1; o_y <= y; o_b <= r_buf; o_lb <= y[0];
+                o_go <= 1'b1; o_y <= y; o_b <= r_buf; o_lb <= y[0]; o_m <= r_rle;
                 s_d <= 7'd0;
                 if (y == 8'd223) r_st <= R_FIN;
                 else begin y <= y + 8'd1; r_st <= R_LINE; end
@@ -1058,6 +1113,7 @@ module orfx_core (
     always_comb begin
         q = 16'h0000;
         if (in_hi & addr[16:9] == 8'h90) q = {1'b0, cpal_q};               // 0x3D2000-0x3D21FF
+        if (in_hi & addr[16:9] == 8'h92) q = lt_q;                         // 0x3D2400-0x3D25FF: the line table
         else if (in_hi & addr[16:4] == 13'h1300)                           // 0x3D3000-0x3D300F
             case (addr[3:1])
                 3'd0: q = 16'h4F52;

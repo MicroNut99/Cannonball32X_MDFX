@@ -193,7 +193,7 @@ bool orfx_send_frame(int buf)
     units_begin();
     piece(ORFX_M_REG, 0, 5, 0, reg);
     unit_send();
-    put_((uint16_t)(ORFX_OP_GO | (buf & 1)));
+    put_((uint16_t)(ORFX_OP_GO | (buf & 3)));    /* (bit 1: a run-length picture) */
     return true;
 }
 

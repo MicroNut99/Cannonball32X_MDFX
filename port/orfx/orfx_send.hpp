@@ -27,7 +27,7 @@ void orfx_bind(void (*put)(uint32_t), uint32_t (*putn)(const uint16_t*, uint32_t
 /* the frame: the memories that changed, in units of at most ORFX_PEND words - each SYNC, words, CHECK (sum, count),
    its verdict read back at once and the unit sent again until right (the core writes a unit only after its right
    CHECK: a unit out of step writes nothing); then the frame's own unit, SYNC, the registers, CHECK, GO into picture
-   buffer `buf`. false: a unit wrong 32 times (the SH2s draw) */
+   buffer `buf` (0/1; + 2: as a run-length picture, orfx.h). false: a unit wrong 32 times (the SH2s draw) */
 bool orfx_send_frame(int buf);
 /* once the core is idle after a frame: 1 drawn; 0 not drawn (its unit arrived wrong: the next frame comes anyway);
    -1 the core is lost */
