@@ -22,53 +22,15 @@ struct OrfxAccess                                  /* friend of hwtiles, hwsprit
     static uint16_t x_clamp()       { return (uint16_t)video.tile_layer->x_clamp; }
 };
 
-/* ---- the words: a unit is SYNC, words, CHECK (their sum, their count) ---- */
+/* ---- the words: a unit is SYNC, words, CHECK (their sum, their count) ----
+   A unit is put together in ubuf first (SELECT m, address, DATA n, the words; again for each piece of memory) and
+   sent with one call of the platform's loop: on the SH2 every word that goes through put() alone costs ~120 cycles,
+   and a frame has a hundred small pieces (run 10). Sending it again is sending ubuf again. */
 static void (*put_)(uint32_t);
 static uint32_t (*putn_)(const uint16_t*, uint32_t);   /* n words in a row; returns their sum (the platform's fast loop) */
 static bool (*state_)(OrfxState*);
-static uint16_t sum, cnt;                  /* the words since the last CHECK: their sum, how many */
-static void out(uint16_t w) { sum = (uint16_t)(sum + w); cnt++; put_(w); }
-static void check()                        /* CHECK: the core compares both */
-{
-    put_(ORFX_OP_CHECK);
-    put_(sum);
-    put_(cnt);
-    sum = 0; cnt = 0;
-}
 uint32_t orfx_n_units, orfx_n_retry, orfx_n_skipped;
 
-static void block(int m, uint32_t addr, const uint16_t* src, uint32_t n)   /* SELECT m addr, DATA n, words */
-{
-    out((uint16_t)(ORFX_OP_SELECT | m));
-    out((uint16_t)addr);
-    while (n)
-    {
-        uint32_t k = n > 4095 ? 4095 : n;
-        out((uint16_t)(ORFX_OP_DATA | k));
-        sum = (uint16_t)(sum + putn_(src, k)); cnt = (uint16_t)(cnt + k);
-        src += k; n -= k;
-        orfx_stats.words += k;
-    }
-}
-
-/* a byte memory as big-endian words (Cannonball keeps tile and text RAM as bytes) */
-static uint16_t wbuf[0x200];
-static void block_bytes(int m, uint32_t waddr, const uint8_t* src, uint32_t nwords)
-{
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if (!((uintptr_t)src & 1)) { block(m, waddr, (const uint16_t*)src, nwords); return; }   /* (the SH2: as it lies) */
-#endif
-    while (nwords)
-    {
-        uint32_t k = nwords > 0x200 ? 0x200 : nwords;
-        for (uint32_t i = 0; i < k; i++) wbuf[i] = (uint16_t)(src[2 * i] << 8 | src[2 * i + 1]);
-        block(m, waddr, wbuf, k);
-        waddr += k; src += 2 * k; nwords -= k;
-    }
-}
-
-/* ---- the core's verdict on a unit (its status after it, once idle) ---- */
-static uint16_t v_chk, v_fr;
 static uint32_t putn_slow(const uint16_t* w, uint32_t n)
 {
     uint32_t t = 0;
@@ -76,6 +38,8 @@ static uint32_t putn_slow(const uint16_t* w, uint32_t n)
     return t;
 }
 
+/* ---- the core's verdict on a unit (its status after it, once idle) ---- */
+static uint16_t v_chk, v_fr;
 void orfx_bind(void (*put)(uint32_t), uint32_t (*putn)(const uint16_t*, uint32_t), bool (*state)(OrfxState*))
 {
     put_ = put; putn_ = putn ? putn : putn_slow; state_ = state;
@@ -95,48 +59,63 @@ static bool verdict(const OrfxState* s, bool go)
     return !bad && chk && fr;
 }
 
-/* ---- the pieces of memory gathered into units of UNIT words, each sent, checked and read back ---- */
-enum { UNIT = ORFX_PEND, PIECES = 32 };
-struct Piece { int m; uint32_t a, n; const uint8_t* b; const uint16_t* w; };
-static Piece unit[PIECES];
-static int npieces;
+/* ---- the pieces of memory gathered into units of UNIT data words, each sent, checked and read back ---- */
+enum { UNIT = ORFX_PEND, PIECES = 64, UBUF = UNIT + 3 * PIECES };
+static uint16_t ubuf[UBUF];
+static uint32_t un, uwords;                /* words in ubuf; data words among them */
+static int upieces;
 static bool uok;                           /* every unit so far right */
-static uint32_t uwords;
+
+static void unit_send()                    /* SYNC, the unit, CHECK with its sum and count */
+{
+    put_(ORFX_SYNC_WORD);
+    uint32_t sum = putn_(ubuf, un);
+    put_(ORFX_OP_CHECK);
+    put_((uint16_t)sum);
+    put_((uint16_t)un);
+    orfx_n_units++;
+}
 
 static bool unit_flush()
 {
-    if (!npieces) return true;
+    if (!un) return true;
     for (int tries = 0; tries < 32; tries++)
     {
-        put_(ORFX_SYNC_WORD);
-        sum = 0; cnt = 0;
-        for (int i = 0; i < npieces; i++)
-        {
-            const Piece& p = unit[i];
-            if (p.b) block_bytes(p.m, p.a, p.b + 2 * p.a, p.n);
-            else block(p.m, p.a, p.w + p.a, p.n);
-        }
-        check();
-        orfx_n_units++;
+        unit_send();
         OrfxState s;
         if (!state_(&s)) return false;
-        if (verdict(&s, false)) { npieces = 0; uwords = 0; return true; }
+        if (verdict(&s, false)) { un = 0; uwords = 0; upieces = 0; return true; }
         orfx_n_retry++;
     }
     return false;                           /* (32 times wrong: the core is not usable) */
 }
 
+/* n words of memory m from word address a: b (a byte memory, big-endian words: Cannonball's tile and text RAM)
+   or w (words) is the memory's start */
 static void piece(int m, uint32_t a, uint32_t n, const uint8_t* b, const uint16_t* w)
 {
     while (n && uok)
     {
         uint32_t k = n < UNIT - uwords ? n : UNIT - uwords;
-        unit[npieces].m = m; unit[npieces].a = a; unit[npieces].n = k; unit[npieces].b = b; unit[npieces].w = w;
-        npieces++; uwords += k; a += k; n -= k;
-        if (uwords >= UNIT || npieces == PIECES) uok = unit_flush();
+        uint16_t* d = ubuf + un;
+        d[0] = (uint16_t)(ORFX_OP_SELECT | m); d[1] = (uint16_t)a; d[2] = (uint16_t)(ORFX_OP_DATA | k);
+        d += 3;
+        if (w) memcpy(d, w + a, k * 2);
+        else
+        {
+            const uint8_t* src = b + 2 * a;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            memcpy(d, src, k * 2);          /* (the SH2: as it lies) */
+#else
+            for (uint32_t i = 0; i < k; i++) d[i] = (uint16_t)(src[2 * i] << 8 | src[2 * i + 1]);
+#endif
+        }
+        un += 3 + k; uwords += k; upieces++; a += k; n -= k;
+        orfx_stats.words += k;
+        if (uwords >= UNIT || upieces == PIECES) uok = unit_flush();
     }
 }
-static void units_begin() { npieces = 0; uwords = 0; uok = true; }
+static void units_begin() { un = 0; uwords = 0; upieces = 0; uok = true; }
 static bool units_end() { if (uok) uok = unit_flush(); return uok; }
 
 /* ---- what changed ---- */
@@ -175,8 +154,11 @@ static uint32_t runs(uint32_t* bits, int nblocks, int per, int m, const uint8_t*
 static uint32_t diff(int m, const uint16_t* now, uint16_t* shadow, uint32_t n)
 {
     uint32_t total = 0;
+    const bool wide = !(((uintptr_t)now | (uintptr_t)shadow) & 3);
     for (uint32_t i = 0; i < n; )
     {
+        if (sent_once && wide && !(i & 1) && i + 1 < n &&       /* (two equal words at once) */
+            *(const uint32_t*)(now + i) == *(const uint32_t*)(shadow + i)) { i += 2; continue; }
         if (sent_once && now[i] == shadow[i]) { i++; continue; }
         uint32_t e = i + 1, gap = 0;
         while (e < n && gap < 4) { if (!sent_once || now[e] != shadow[e]) gap = 0; else gap++; e++; }
@@ -201,17 +183,16 @@ bool orfx_send_frame(int buf)
     sent_once = true;
     if (!units_end()) return false;
 
-    put_(ORFX_SYNC_WORD);                   /* the frame's own unit: the registers, CHECK, GO */
-    sum = 0; cnt = 0;
-    uint16_t reg[5];
+    uint16_t reg[5];                        /* the frame's own unit: the registers, CHECK, GO */
     reg[ORFX_R_ROADCTL] = OrfxAccess::road_control();
     reg[ORFX_R_BANK0] = OrfxAccess::bank(0);
     reg[ORFX_R_BANK1] = OrfxAccess::bank(1);
     reg[ORFX_R_FLAGS] = (uint16_t)((video.enabled ? 1 : 0) |
                         ((!config.engine.fix_bugs || oroad.horizon_base != ORoad::HORIZON_OFF) ? 2 : 0));
     reg[ORFX_R_XCLAMP] = OrfxAccess::x_clamp();
-    block(ORFX_M_REG, 0, reg, 5);
-    check();
+    units_begin();
+    piece(ORFX_M_REG, 0, 5, 0, reg);
+    unit_send();
     put_((uint16_t)(ORFX_OP_GO | (buf & 1)));
     return true;
 }

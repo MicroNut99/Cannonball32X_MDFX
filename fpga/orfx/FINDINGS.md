@@ -190,7 +190,14 @@ Checked:
   by it at once, the address goes to the console a clock later and stays 4 clocks past pic_rd's end, WE returns a
   clock after the address. The bench: 0 traps, every picture equal, with lost words, strays of the console's address
   through the picture's range (STRAY=1) and the whole picture copied while the core draws (COPY=50: +2 ms a frame).
-  The console's first word of a burst is 20-40 ns later for it; a cartridge ROM is far slower than that.
+  The long run (600 frames, lost words, pairs, doubles, glitches and strays at once): 0 traps, every picture equal.
+  The console's first word of a burst is 20-40 ns later for it: about 70 ns from the read's start with the pins'
+  delays and a fast SRAM (the core's own 60 ns reads and 40 ns writes work on the console, so the SRAM is a fast
+  part); krikzz's own mapper answers from a 70 ns PSRAM (95 ns and more) and every game runs on it. If the console
+  did take it sooner, kit 10 would show a wrong pixel pair at the start of every 16 pixels: the thing to look for.
+  Kit 10's core (3889131a): 9,357 LEs, worst hold slack 0.137 ns, no setup slack negative.
+- V7's sender puts a whole unit together in a buffer and sends it with one call (the pieces' SELECT, address and
+  DATA words went one by one through the slow path: a frame has a hundred pieces).
 - Rule for any core that shares a memory with the console: **the memory's address and WE come from registers, in
   an order (WE off, then the address; the address, then WE on); "the console wins at once from the pins" is right
   for a memory the core only reads, and wrong for one it writes.** And a bench with ideal memories proves the logic,
