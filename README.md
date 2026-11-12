@@ -41,6 +41,11 @@ Status lines at the bottom (Z on a 6-button pad hides them):
   **CP** copy to the frame buffer, **W** waiting for the slave, **B** bands the master drew
   (of 14); **2/1** = both SH2s / master only (Y switches; **S!** = the slave did not answer).
 
+With the FPGA drawing (the Mega EverDrive PRO build) the two rows are `SEND W.FPGA W.COPY E<n>/<m>` over
+`FPS LOGIC FPGA P<n> RL<words>` and a last letter: **K** = the core's own memories add up to the game's (kit 13's
+core, V11), **!** = one did not (the upper row then names it every other second). Z steps: these rows, the loop's
+other parts, none; Y steps the pipe. All of it: [fpga/orfx/FINDINGS.md](fpga/orfx/FINDINGS.md).
+
 Red screen = the pack could not be loaded or is not valid (the code is shown).
 
 PC check without the console: `bash port/build_host.sh && ./cb_host OUTRUN.PAK 3600 <folder>`

@@ -110,7 +110,7 @@ static uint16_t con_read(uint32_t a, bool hold)
     }
     if (EARLY) {                                /* what the console takes at the read's end: still the same word? */
         uint16_t at_end = pins();
-        const bool live = a >= ORFX_STATUS && a < ORFX_STATUS + 0x20;   /* (the status changes by itself) */
+        const bool live = a >= ORFX_STATUS && a < ORFX_STATUS + 0x30;   /* (the status changes by itself) */
         if (at_end != before && !live) { if (hold_viol++ < 5) printf("TRAP HOLD: the answer changed %d ns after the address moved on (read of %06x: %04x, then %04x; clock %llu)\n", EARLY * 20, a, before, at_end, (unsigned long long)clocks); }
         if (SAMPLE >= CYC - EARLY) v = at_end;
     }
@@ -126,13 +126,18 @@ static uint32_t tog = 0;
 static uint16_t key = 0;
 static int dropped = 0;
 static void sync_rd() { con_read(ORFX_SYNC, true); tog = 0; key = 0; }
+static bool drop_sum = false;
 static void put(uint16_t w)                     /* a word: A17 alternating, scrambled (orfx.h) */
 {
     tog ^= 1;
     key = (uint16_t)(key + ORFX_KEY_STEP);
     uint32_t a = ORFX_CMD_BASE + (tog << 17) + ((uint32_t)(uint16_t)(w ^ key) << 1);
-    if (getenv("DROP") && rnd() % 3000 == 0) { dropped++; return; }   /* a word lost on the bus */
-    if (getenv("DROP2") && rnd() % 6000 == 0) { dropped += 2; tog ^= 1; key = (uint16_t)(key + ORFX_KEY_STEP); return; }
+    /* (DROP=n, DROP2=n: 1 word in n, n > 1; 3000 and 6000 otherwise) */
+    static const uint32_t drop1 = getenv("DROP") ? (atoi(getenv("DROP")) > 1 ? atoi(getenv("DROP")) : 3000) : 0;
+    static const uint32_t drop2 = getenv("DROP2") ? (atoi(getenv("DROP2")) > 1 ? atoi(getenv("DROP2")) : 6000) : 0;
+    if (drop1 && rnd() % drop1 == 0) { dropped++; return; }           /* a word lost on the bus */
+    if (drop_sum && rnd() % 6 == 0) { dropped++; return; }            /* (SUMDROP: 1 in 6 of a SUM unit's words) */
+    if (drop2 && rnd() % drop2 == 0) { dropped += 2; tog ^= 1; key = (uint16_t)(key + ORFX_KEY_STEP); return; }
     con_read(a, true);
     if (getenv("DUPS") && rnd() % 50 == 0) {    /* the console reads a word twice (another read between) */
         con_read(ORFX_PIC_BASE + 2 * (rnd() % 1000), true);
@@ -147,6 +152,44 @@ static void put(uint16_t w)                     /* a word: A17 alternating, scra
 static uint16_t status() { return con_read(ORFX_STATUS + 4, false); }
 static uint16_t frames_() { return con_read(ORFX_STATUS + 6, false); }
 static uint16_t checks() { return con_read(ORFX_STATUS + 14, false); }
+
+/* SUM k (kit 13): its unit - SYNC, CHECK 0 0, SUM - sent until the core says it made the sum (as the game does);
+   the console reads the shown picture meanwhile. The sum; the core's clocks for it in *dt */
+static int sums = 0, sum_bad = 0, sum_missed = 0, sum_retries = 0;
+static uint64_t sum_worst[2];
+static bool core_sum(int k, uint16_t& chk0, uint32_t* got, uint16_t* w18)
+{
+    uint16_t n0 = con_read(ORFX_STATUS + 0x24, false) & 0x7ff;
+    for (int tries = 0; tries < 50; tries++) {
+        sync_rd();
+        drop_sum = getenv("SUMDROP") != 0;
+        put(ORFX_OP_CHECK); put(0); put(0); put((uint16_t)(ORFX_OP_SUM | k));
+        drop_sum = false;
+        con_idle(4);
+        uint64_t t0 = clocks;
+        uint32_t guard = 0;
+        while (status() & 1) {
+            for (int j = 0; j < 40; j++) {
+                if (getenv("NOCON") == 0 && rnd() % 3 == 0) con_read(ORFX_PIC_BASE + (rnd() % 35840) * 2, rnd() & 1);
+                else con_idle(1 + rnd() % 20);
+            }
+            if (++guard > 2000000) { printf("FAIL: SUM %d never finished\n", k); return false; }
+        }
+        uint64_t dt = clocks - t0;
+        uint16_t st = status(), c = checks(), w = con_read(ORFX_STATUS + 0x24, false);
+        bool ok = !(st & 0x200) && c == (uint16_t)(chk0 + 1) && (w & 0x7ff) == ((n0 + 1) & 0x7ff) && (w >> 11) == k;
+        chk0 = c;
+        if (ok) {
+            *got = (uint32_t)con_read(ORFX_STATUS + 0x20, false) << 16 | con_read(ORFX_STATUS + 0x22, false);
+            *w18 = w;
+            if (dt > sum_worst[k >> 4]) sum_worst[k >> 4] = dt;
+            return true;
+        }
+        sum_retries++;
+    }
+    printf("FAIL: SUM %d wrong 50 times\n", k);
+    return false;
+}
 
 static std::vector<uint8_t> load(const std::string& f)
 {
@@ -192,6 +235,7 @@ int main(int argc, char** argv)
     if (con_read(ORFX_STATUS, false) != 0x4F52 || con_read(ORFX_STATUS + 2, false) != 0x4658) {
         printf("FAIL: no ID after the key\n"); return 1;
     }
+    if (!(status() & 0x40)) { printf("FAIL: no SUM bit in the status (bit 6)\n"); return 1; }
 
     size_t pos = 0;
     int frame = 0, bad = 0, retries = 0;
@@ -208,6 +252,8 @@ int main(int argc, char** argv)
         std::vector<uint16_t> u;
         while (pos + 3 < stream.size() && !(entry(pos) & ORFX_SYNC_WORD)) { u.push_back((uint16_t)entry(pos)); pos += 4; }
         bool go = !u.empty() && (u.back() & 0xf000) == ORFX_OP_GO;
+        const bool sum_u = !u.empty() && (u.back() & 0xf000) == ORFX_OP_SUM;   // (its verdict: one more sum made)
+        const uint16_t nsum0 = sum_u ? con_read(ORFX_STATUS + 0x24, false) & 0x7ff : 0;
         uint64_t dt = 0;
         for (int tries = 0; ; tries++) {
             if (tries == 50) { printf("FAIL: a unit wrong 50 times (frame %d)\n", frame); return 1; }
@@ -244,12 +290,22 @@ int main(int argc, char** argv)
             dt = clocks - t0;
             uint16_t st = status(), c = checks(), f = frames_();
             bool ok = !(st & 0x200) && c == (uint16_t)(chk0 + 1) && (!go || f == (uint16_t)(fr0 + 1));
+            if (sum_u && (con_read(ORFX_STATUS + 0x24, false) & 0x7ff) != ((nsum0 + 1) & 0x7ff)) ok = false;
             chk0 = c; fr0 = f;
             if (ok) break;
             retries++;
         }
         orfx_sync(&m);                          // the model: the unit, in step
         for (uint16_t w : u) orfx_word(&m, w);
+        if (!u.empty() && (u.back() & 0xf000) == ORFX_OP_SUM) {     // the stream's own SUM (the game asks for a page)
+            const uint32_t got = (uint32_t)con_read(ORFX_STATUS + 0x20, false) << 16 | con_read(ORFX_STATUS + 0x22, false);
+            const uint16_t w18 = con_read(ORFX_STATUS + 0x24, false);
+            sums++;
+            if (got != m.sum_q || (w18 & 0x7ff) != m.n_sum || (w18 >> 11) != m.sum_k) {
+                if (sum_bad++ < 8) printf("frame %d: the stream's SUM %d: the core %08x (word 18 %04x), the model %08x (%u made)\n",
+                                          frame, m.sum_k, got, w18, m.sum_q, m.n_sum);
+            }
+        }
         if (!go) continue;
         int buf = u.back() & 1;
         sum += dt; if (dt > worst) worst = dt;
@@ -309,6 +365,29 @@ int main(int argc, char** argv)
         if (frame % 25 == 0)
             printf("frame %4d: %.2f ms to draw (%llu clocks)%s%s\n", frame, dt / 50000.0, (unsigned long long)dt,
                    diffs ? " DIFFERS" : " ok", full ? " (read through the console)" : "");
+        // SUM (kit 13): a page of tile RAM after every 3rd frame, the graphics after frame 2 (NOSUMGFX: not) - against
+        // the model's sum; then the same memory with one bit turned over, which the sum must show
+        if (!getenv("NOSUM") && (frame % 3 == 1 || frame == 2)) {
+            const int k = frame == 2 ? (getenv("NOSUMGFX") ? 15 : ORFX_SUM_GFX) : (frame / 3) % 16;
+            uint32_t got = 0; uint16_t w18 = 0;
+            if (!core_sum(k, chk0, &got, &w18)) return 1;
+            orfx_sync(&m); orfx_word(&m, ORFX_OP_CHECK); orfx_word(&m, 0); orfx_word(&m, 0); orfx_word(&m, (uint16_t)(ORFX_OP_SUM | k));
+            sums++;
+            if (got != m.sum_q || (w18 & 0x7ff) != m.n_sum || (w18 >> 11) != m.sum_k) {
+                if (sum_bad++ < 8) printf("frame %d: SUM %d: the core %08x (word 18 %04x), the model %08x (%d, %u made)\n",
+                                          frame, k, got, w18, m.sum_q, m.sum_k, m.n_sum);
+            }
+            if (frame == 2 || frame % 12 == 1) {            // one bit wrong where the core reads it
+                uint16_t& cell = (k & 16) ? psram[rnd() % ORFX_GFX_WORDS] : sram[0x20000 + k * 0x800 + rnd() % 0x800];
+                const uint16_t bit = (uint16_t)(1u << (rnd() % 16));
+                cell ^= bit;
+                if (!core_sum(k, chk0, &got, &w18)) return 1;
+                orfx_sync(&m); orfx_word(&m, ORFX_OP_CHECK); orfx_word(&m, 0); orfx_word(&m, 0); orfx_word(&m, (uint16_t)(ORFX_OP_SUM | k));
+                sums++;
+                if (got == m.sum_q) { sum_missed++; printf("frame %d: SUM %d did not show a bit turned over\n", frame, k); }
+                cell ^= bit;
+            }
+        }
         frame++;
     }
     (void)shown;
@@ -324,9 +403,13 @@ int main(int argc, char** argv)
     printf("SRAM pin traps (the address changing around WE): %u\n", sram_viol);
     printf("hold traps (the answer changing within %d ns of the address moving on): %u\n", EARLY * 20, hold_viol);
     printf("picture reads through the console: %u; the latest answer %u ns after its address\n", pic_reads, late_max * 20);
+    printf("sums asked (SUM): %d, %d not the model's, %d of the turned-over bits not shown, %d units sent again; "
+           "a page of tile RAM %.2f ms at most, the graphics %.1f ms\n", sums, sum_bad, sum_missed, sum_retries,
+           sum_worst[0] / 50000.0, sum_worst[1] / 50000.0);
     const bool late = late_max > 13;            /* 260 ns: the console takes it at about 320 */
     if (late) printf("TRAP LATE: a picture word took more than 260 ns\n");
-    printf("%s\n", (bad || sram_viol || hold_viol || late) ? "FAIL" : "PASS");
+    const bool fail = bad || sram_viol || hold_viol || late || sum_bad || sum_missed;
+    printf("%s\n", fail ? "FAIL" : "PASS");
     delete top;
-    return (bad || sram_viol || hold_viol || late) ? 2 : 0;
+    return fail ? 2 : 0;
 }

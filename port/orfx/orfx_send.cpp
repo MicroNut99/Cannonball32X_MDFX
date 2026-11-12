@@ -225,6 +225,60 @@ bool orfx_send_frame(int buf)
     return true;
 }
 
+/* ---- SUM (kit 13): the two memories of the core nothing else checks ---- */
+void orfx_sum_ask(int k)
+{
+    units_begin();
+    unit_send();                            /* SYNC, CHECK of nothing: a SUM, like a GO, only straight after one */
+    put_((uint16_t)(ORFX_OP_SUM | (k & 31)));
+}
+
+int orfx_sum_done()
+{
+    OrfxState s;
+    if (!state_(&s)) return -1;
+    return verdict(&s, false) ? 1 : 0;
+}
+
+typedef uint32_t __attribute__((may_alias)) long_be;    /* (a big-endian CPU's own 32 bits, wherever they lie) */
+static uint32_t sum_bytes(const uint8_t* p, uint32_t n)  /* n bytes (a multiple of 4) as big-endian 32-bit numbers */
+{
+    uint32_t sum = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    if (!((uintptr_t)p & 3))                /* (the SH2: on a 4-byte boundary, as they lie) */
+    {
+        const long_be* q = (const long_be*)p;
+        for (n >>= 2; n; n--) sum += *q++;
+        return sum;
+    }
+#endif
+    for (uint32_t i = 0; i < n; i += 4)
+        sum += (uint32_t)p[i] << 24 | (uint32_t)p[i + 1] << 16 | (uint32_t)p[i + 2] << 8 | p[i + 3];
+    return sum;
+}
+
+uint32_t orfx_tile_sum(int k)
+{
+    return sum_bytes(video.tile_layer->tile_ram + ((uint32_t)(k & 15) << 12), 0x1000);
+}
+
+void orfx_tile_again(int k)                 /* page k: 128 blocks of 32 bytes */
+{
+    for (int i = 0; i < 4; i++) orfx_dirty_tile[(k & 15) * 4 + i] = 0xffffffffu;
+}
+
+uint32_t orfx_gfx_sum(const uint8_t* sprites, const uint8_t* tiles, const uint8_t* road512)
+{
+    uint32_t sum = sum_bytes(sprites, 0x100000) + sum_bytes(tiles, 0x40000);
+    for (uint32_t i = 0; i < 512 * 512; i += 16)        /* the road as the core has it: 8 pixels of 2 bits a word */
+    {
+        uint32_t v = 0;
+        for (int x = 0; x < 16; x++) v = v << 2 | (road512[i + x] & 3);
+        sum += v;
+    }
+    return sum;
+}
+
 int orfx_frame_done()
 {
     OrfxState s;

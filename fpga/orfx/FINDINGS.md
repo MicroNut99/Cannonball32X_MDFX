@@ -387,6 +387,55 @@ read back: `F 0/0`) as they should be.
 - Time the whole loop, not the parts you suspect: whatever is left over needs a name (the `PAD TOP OVL FLP PAL`
   line). And an instrument's own cost belongs in the measurement.
 
+## Kit 13 + the V11 disc: the two memories nothing checked (12 Nov)
+
+After kit 12 every word that crosses the cart bus is checked (the commands by gap, sum and count; the picture by
+its sum; status, line table and colours by two reads). Two memories were left that only the core reads, so no
+check on the bus sees them: **the graphics in the second PSRAM** (a wrong word is a wrong sprite or tile pixel,
+for the whole run) and **tile RAM in the SRAM** (a stray write stays until the game writes that word again - run
+10's stray tiles were such words).
+
+**The core (kit 13, status bit 6): `SUM k`** (`0x7000 | k`; like GO only straight after a right CHECK, so its unit
+is SYNC, CHECK of nothing, SUM). The core adds the memory up through the same read paths the renderer uses:
+`k` 0-15 a page of tile RAM (2,048 words; 0.3 ms with the console reading the picture meanwhile), `k` 16 the
+graphics (688,128 words at 10 clocks: 138 ms). The sum is a picture's kind (two words a 32-bit number, the first
+the high half). Status words 16-17 (0x3D3020, 0x3D3022) hold it; word 18 says which `k` (bits 15-11) and how many
+sums were made (bits 10-0), so the game knows this very sum was made and not an older one read.
+
+**The game (V11), only when the core says it can:**
+- before the first picture: `orfx_gfx_sum` over OUTRUN.PAK's sprites, tiles and road in the cart (the road packed
+  as the core has it; 0.3 s) against `SUM 16`; a second round when they differ. No change to the launcher: its
+  bytes are V8's.
+- every 8th picture: straight after a frame's units have gone (the core's tile RAM is the game's then) the game
+  adds up one page of its own; when the core is idle again, before the next stream, it asks for that page's sum.
+  Different: the page is marked to be sent again, whole, with this frame. All 16 pages in 4 s at 30 FPS; about
+  half a millisecond every 8th picture (an estimate: 1,024 additions and the core's 0.3 ms).
+- the status rows: the lower one ends in `K` (every sum right so far) or `!`; after a wrong one the upper row is
+  `GFX OK|<the core's>/<the game's>|NO SUM  TILE <pages wrong> P<the last page> L<sums not made>` every other
+  second. Its two numbers were made narrower for the mark (`FPGA` and `RL`/`PL`: 5 digits).
+
+**Checked:**
+- PC (`fx_host`, 3,600 frames): after every frame all 16 pages of the game's tile RAM add up to the model's - with
+  words lost and read twice too (`FX_FAULT=gap=400,pair=1500,dup=50`: 28,003 units failed and sent again) - so
+  the dirty marks miss nothing; 449 pages asked through the stream, none wrong; the graphics' sum from the pack
+  equals the model's of its copy (`6023cefa` for the owner's pack).
+- Verilator (kit 13's core): the sums equal the model's for every page and the graphics, with the console reading
+  the picture meanwhile, at 13, 15 and 16 clocks, with words lost, read twice, glitches and strays; **one bit
+  turned over** in the SRAM's or the PSRAM's model shows in the sum every time; a SUM unit with words lost on
+  purpose (`SUMDROP=1`: 26 sent again) never gives an old sum for a new one. Pictures, line tables, hold and SRAM
+  pin traps as kit 12.
+- ares (the model as kit 13, the console's timing, the race): `K`, 30 FPS; `tile=200`: all 10 bits found, their
+  pages sent again (`GFX OK TILE 10 PC L 0`, `!`); `gfx=1`: `GFX 6013CEFA/6023CEFA`; everything at once
+  (`gap=400,pair=3000,dup=50,st=300,pic=30000,tile=150`): 27-29 FPS, the tile pages found, `L 0`;
+  `ARES_ORFX_KIT=12`: no SUM sent, no mark, 30 FPS.
+- **Not yet: the console; kit 13's core is not built** (the owner's build_orfx.bat; kit 12's had 1.8 ns of setup
+  slack - the report says whether the added counter and adder fit).
+
+A sum that differs says a memory is wrong, not why. The graphics: the same two numbers at every start = the
+contents (the file, the load); the core's number changing = the core's reads of the PSRAM (7 clocks). Tile RAM:
+`P` always the same page, or pages wrong right after heavy drawing = look at the SRAM channel (console reads
+going before the core's writes).
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -402,6 +451,8 @@ read back: `F 0/0`) as they should be.
 | late trap | the bench: "TRAP LATE"; the latest answer printed | a picture word later than 260 ns after its address (the console takes it at ~320) | kit 12: 200 ns |
 | **the picture's sum** | the core (line table words 226-227, flags bit 2); the slave SH2 (`slave_fx_copy`); the status line's `E<n>`; debug value NOT DRAWN's high byte | a picture word that arrived wrong: counted, the picture read again (3 times at most) | ares `pic=N` |
 | two reads agreeing | the game (`fx_rd2`, `fx_lt2`, the colours); debug value STATE's high byte | a status, line table or colour word that arrived wrong | ares `st=N` |
+| **the graphics' sum** (kit 13, V11) | the core (`SUM 16`: its PSRAM as it reads it, status words 16-18); the game before the first picture (`fx_gfx_check`, against its own sum of OUTRUN.PAK); the status rows: `!` and `GFX <the core's>/<the game's>` | a word of the core's graphics wrong - loaded wrong, or read wrong by the core (the two sums the same at every start: the contents; changing: the read) | ares `gfx=1` |
+| **tile RAM's sums** (kit 13, V11) | the core (`SUM 0-15`: a page of its SRAM); the game every 8th picture (`fx_sum`, against its own tile RAM when nothing waits to be sent); the status rows: `!` and `TILE <pages> P<the last>` | a word of tile RAM in the SRAM that is not the game's (a stray write, a lost bit): counted, the page sent again | ares `tile=N`; the bench turns a bit over |
 | the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
 | the core stopped / the slave stopped | the game (`fx_idle` 2 s; the copy wait) | `4B6E` / `4B6D`, then `4BF0` and the core's state words posted; the SH2s draw | run 4 |
 | ordbg window counts and trail | `fpga/ordbg` (registers 0-79), `or_dump.py` | which cart windows the console reaches, the last accesses | run 8: window 6 never |
@@ -421,9 +472,11 @@ model traps what the real core would get wrong, and can inject the console's kin
 ```
 ARES_ORFX_TRAP=log|stop|off        (log: "[orfx trap] CODE frame N t=..: what", a summary at the end;
                                     stop: the first fatal trap ends the run with exit code 77)
-ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F,pic=N,st=N
+ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F,pic=N,st=N,tile=N,gfx=1
                                    (pic: a word of the picture, colours or line table arrives as another, 1 in N -
-                                    run 11's blinking pixels; st: a status word with a bit wrong)
+                                    run 11's blinking pixels; st: a status word with a bit wrong; tile: every N
+                                    frames a bit of the core's tile RAM turns over; gfx: a bit of its graphics)
+ARES_ORFX_KIT=12                   (the core without SUM: what a V11 disc meets on a kit 12 rbf)
 ARES_EDP_USB=period=P,len=L,at=A,chip=C   (any EverDrive model: a USB read of the cart's memory)
 ```
 
@@ -465,11 +518,5 @@ SH2s draw.
    wait for the core or the copy.
 3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
 4. The status lines off unless asked for (Z shows them), once the speed is settled.
-5. Traps not there yet (nothing has shown these faults; they are the two memories whose contents nothing checks):
-   - the graphics in the second PSRAM as the core reads them (a wrong word = wrong sprite or tile pixels): a sum at
-     LOAD (688,128 words at 7 clocks: 96 ms) in two status words, the packer's sum of the same bytes in the
-     launcher's mark, the game compares;
-   - tile RAM in the SRAM (a stray write stays until the game writes that word again - run 10's stray tiles): a
-     command that adds its 32,768 words up (2.6 ms), the game compares with its shadow copy's sum once a second and
-     sends tile RAM again when they differ.
+5. Kit 13 (SUM) built by the owner and run with the V11 disc: the lower status row must end in `K`.
 6. High scores: `Config::save_scores` is empty; the EverDrive's battery RAM is bank 31 (the BootCamp's edsave kits).

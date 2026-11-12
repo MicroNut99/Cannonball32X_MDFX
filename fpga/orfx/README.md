@@ -10,7 +10,7 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 | `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
 | `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
 | `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
-| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the seven commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |
+| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the eight commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |
 | `tools/blink_video.py` | a close-up video of the TV read pixel by pixel: which game pixels change in a still scene (how run 11's wrong words were found) |
 | [FINDINGS.md](FINDINGS.md) | **what was found, the console runs, the traps: read it first** |
 
@@ -36,3 +36,11 @@ address at the latest (the 32X allows 348). Kit 12's core built: rbf md5 `ce861f
 9,624 LEs, every slack positive. **The V10 disc**: 10 ms a picture of the game's own time gone (the status rows
 drawn only when their text changes, the stream's compare by blocks, two memory swaps by pointer) - 30 FPS through
 the race in ares at the console's timing, where V9 fell to 15.
+
+**Kit 13 / the V11 disc** (not yet on the console; the core not yet built): the last two memories nothing checked.
+`SUM` (orfx.h) makes the core add up, as it reads them itself, a page of tile RAM in its SRAM (0.3 ms) or the
+graphics in its PSRAM (138 ms). V11 compares the graphics' sum with its own of OUTRUN.PAK before the first picture,
+and a page of tile RAM every 8th picture (all 16 in 4 s) with the game's copy; a wrong page is sent again. The lower
+status row ends in **`K`** while every sum was right and in **`!`** after a wrong one; the upper row then reads
+`GFX <the core's>/<the game's> TILE <pages> P<the last> L<sums not made>` every other second. A kit 12 core has no
+SUM (status bit 6): V11 then asks for none and shows no mark; a V10 disc runs on kit 13 as on kit 12.

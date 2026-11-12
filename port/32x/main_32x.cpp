@@ -29,6 +29,7 @@
 #include "engine/otraffic.hpp"
 #include "render_cd32x.hpp"
 #include "globals.hpp"
+#include "roms.hpp"
 
 /* EDCD-1 (11 Nov 2026): the Mega EverDrive PRO build (edcd/build_edcd.sh), both switches off by default -
    off, this file builds the same program as before, byte for byte.
@@ -546,6 +547,54 @@ static void fx_post_state()                 /* the core's state into the debug c
 }
 #endif
 
+/* V11, a kit 13 core (status bit 6): the two memories of the core nothing checked - the graphics in its PSRAM and tile
+   RAM in its SRAM, both read by the core alone. SUM makes the core add one up as it reads it (orfx.h); the game
+   compares with its own:
+    - the graphics once, before the first picture, against the sum of OUTRUN.PAK's sections in the cart (0.3 s for the
+      game's sum, 0.14 s for the core's; a second time when they differ);
+    - a page of tile RAM every 8th picture (16 pages: all of it every 4 s at 30 FPS), against the game's own sum taken
+      when the last frame's units had gone. A wrong page is sent again, whole, with the next frame.
+   The lower status row ends in K while every sum was right, in ! after one that was not: the upper row then shows
+   them every other second (GFX <the core's>/<the game's> TILE <pages wrong> P<the last one> L<sums not made>). */
+static bool     gFxSum = false;
+static int32_t  gFxGfx = 0;                 /* the graphics' sum: 0 not asked, 1 right, 2 wrong, 3 the core made none */
+static uint32_t gFxGfxCore = 0, gFxGfxWant = 0;
+static uint32_t gFxTileErr = 0, gFxSumLost = 0;
+static int32_t  gFxTileLast = -1;
+
+/* SUM k: its unit, the core idle again, its word 18 saying this very sum was made (3 times at most).
+   1: *sum is it; 0: not made; -1: the core is lost */
+static int fx_sum(int32_t k, uint32_t* sum)
+{
+    for (int tries = 0; tries < 3; tries++)
+    {
+        const uint16_t n0 = fx_rd2(18) & 0x7ff;
+        orfx_sum_ask(k);
+        const int r = orfx_sum_done();
+        if (r < 0) return -1;
+        const uint16_t w = fx_rd2(18);
+        if (r == 1 && (w >> 11) == (uint16_t)k && (w & 0x7ff) == ((n0 + 1) & 0x7ff))
+        {
+            *sum = (uint32_t)fx_rd2(16) << 16 | fx_rd2(17);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static bool fx_gfx_check()                  /* false: the core is lost */
+{
+    for (int round = 0; round < 2; round++)
+    {
+        gFxGfxWant = orfx_gfx_sum(roms.sprites.rom, roms.tiles.rom, roms.road.rom);
+        const int r = fx_sum(ORFX_SUM_GFX, &gFxGfxCore);
+        if (r < 0) return false;
+        gFxGfx = r == 0 ? 3 : gFxGfxCore == gFxGfxWant ? 1 : 2;
+        if (gFxGfx == 1) break;
+    }
+    return true;
+}
+
 static bool fxInit()                        /* the key; is the core there? then the tile graphics into its SRAM */
 {
     static const uint16_t key[3] = { 0x0F, 0x58, 0xE1 };
@@ -556,7 +605,9 @@ static bool fxInit()                        /* the key; is the core there? then 
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
     gFxRle = (fx_rd2(2) & 8) != 0;          /* (status bit 3: the core draws run-length pictures) */
+    gFxSum = (fx_rd2(2) & 0x40) != 0;       /* (bit 6: SUM) */
     orfx_bind(fx_put, fx_putn, fx_state);
+    if (gFxSum && !fx_gfx_check()) return false;
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
 }
@@ -1197,6 +1248,9 @@ int main()
     int32_t fxPadShow = 0, fxTopShow = 0, fxOvlShow = 0, fxFlipShow = 0, fxPalShow = 0;
     bool fxTextDue = true;                  /* the status rows' text is to be made again */
     int32_t fxTextKind = -1;
+    int32_t fxSumK = -1, fxSumPage = 0, fxSumTick = 0;     /* V11: the page of tile RAM to ask the core's sum of */
+    uint32_t fxSumWant = 0;
+    bool fxTrapRow = false;                 /* the upper row: the sums' row this second (after a wrong one) */
 #endif
 #if CB_MENU
     bool menuReq = false;                   /* START held half a second in a race */
@@ -1324,6 +1378,20 @@ int main()
             fxWaitSum += t2 - t1; fxCopySum += t3 - t2;
             if (done == 0) { fxBuf = fxDrawn; fxDrawn = -1; }  /* its unit arrived wrong: not drawn, nothing written;
                                                               that buffer again, nothing new to show */
+            if (fxSumK >= 0)                /* V11: the core's sum of a page of tile RAM (the bus is the master's
+                                               alone now: the slave is done, the next stream not begun) */
+            {
+                uint32_t got = 0;
+                const int r = fx_sum(fxSumK, &got);
+                if (r == 0) { gFxSumLost++; fxTextDue = true; }
+                else if (r == 1 && got != fxSumWant)
+                {
+                    gFxTileErr++; gFxTileLast = fxSumK; fxTextDue = true;
+                    orfx_tile_again(fxSumK);    /* the page again, whole, with this frame */
+                }
+                fxSumK = -1;
+                fxWaitSum += now() - t3;    /* (r < 0: the core stopped - the next fx_idle says so) */
+            }
             const int32_t kind = *UNCACHED(&gFxCopied);        /* the page the slave filled: 0 plain, 1 run-length */
             if (fxShown && kind != 2)       /* the copied picture: the status lines on it, then show it */
             {
@@ -1336,11 +1404,25 @@ int main()
                     char* b = gOvlText[0];
                     char* p = putStr(b, "FPS"); p = putDec(p, fps, 3);
                     p = putStr(p, " LOGIC"); p = putMs(p, tickShow);
-                    p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 6);
+                    const bool trapped = gFxGfx >= 2 || gFxTileErr || gFxSumLost;
+                    p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 5);
                     p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
-                    p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 6);
+                    p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 5);
+                    if (gFxSum) p = putStr(p, trapped ? " !" : " K");   /* V11: the core's sums (K: all right so far) */
                     *p = 0;
                     b = gOvlText[1];
+                    fxTrapRow = trapped && showStatus == 1 && !fxTrapRow;
+                    if (fxTrapRow)              /* the sums, every other second after a wrong one */
+                    {
+                        p = putStr(b, "GFX ");
+                        if (gFxGfx == 2) { p = putHex(p, gFxGfxCore, 8); *p++ = '/'; p = putHex(p, gFxGfxWant, 8); }
+                        else p = putStr(p, gFxGfx == 1 ? "OK" : gFxGfx == 3 ? "NO SUM" : "--");
+                        p = putStr(p, " TILE"); p = putDec(p, (int32_t)(gFxTileErr % 1000), 4);
+                        if (gFxTileLast >= 0) { p = putStr(p, " P"); p = putHex(p, (uint32_t)gFxTileLast, 1); }
+                        p = putStr(p, " L"); p = putDec(p, (int32_t)(gFxSumLost % 100), 2);
+                        *p = 0;
+                    }
+                    else
                     if (showStatus == 2)        /* the loop's other parts (ms a picture) */
                     {
                         p = putStr(b, "PAD"); p = putMs(p, fxPadShow);
@@ -1422,6 +1504,12 @@ int main()
                 continue;
             }
             if (fxShown && (fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;   /* (the copy after the stream and GO) */
+            if (gFxSum && ++fxSumTick >= 8)     /* every unit has gone: the core's tile RAM is the game's now */
+            {
+                fxSumTick = 0;
+                fxSumK = fxSumPage; fxSumPage = (fxSumPage + 1) & 15;
+                fxSumWant = orfx_tile_sum(fxSumK);
+            }
             fxSent = true;
             fxDrawn = fxBuf; fxBuf ^= 1;
             fxSendSum += now() - t4; fxWordsSum += gFxWords;

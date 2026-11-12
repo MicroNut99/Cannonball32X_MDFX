@@ -65,7 +65,7 @@ static void put(uint32_t w)              /* the stream file: 32-bit big-endian e
 }
 static bool state(OrfxState* s)          /* the core's status words 2, 3, 7 (the model is idle at once) */
 {
-    s->status = (uint16_t)((fx.bad ? 0x200 : 0) | (fx.gap ? 0x400 : 0) | 0x20 | fx.shown << 4 | 4);
+    s->status = (uint16_t)((fx.bad ? 0x200 : 0) | (fx.gap ? 0x400 : 0) | 0x40 | 0x20 | fx.shown << 4 | 4);
     s->frames = (uint16_t)fx.frames;
     s->checks = fx.n_chk;
     return true;
@@ -145,6 +145,11 @@ int main(int argc, char** argv)
     fx.line13 = got;
     orfx_bind(put, 0, state);
     orfx_mark_all();
+    /* SUM (kit 13). The graphics: what the game works out from the pack against the model's own sum of its copy */
+    const uint32_t gfx_want = orfx_gfx_sum(gs, gt, pack + ro), gfx_core = orfx_sum(&fx, ORFX_SUM_GFX);
+    printf("the graphics' sum: the game's %08x, the core's %08x%s\n", gfx_want, gfx_core, gfx_want == gfx_core ? "" : "  DIFFER");
+    int sum_k = -1;                         /* a page of tile RAM to ask the core for, and what it must answer */
+    uint32_t sum_want = 0, sums = 0, sum_bad = 0, sum_lost = 0, page_bad = 0;
     uint32_t skipped = 0, rle_frames = 0, rle_worst = 0, rle_ovf = 0;
     uint64_t rle_words = 0;
     bool sent = false;
@@ -163,12 +168,29 @@ int main(int argc, char** argv)
 
         nwords = 0;
         if (sent && orfx_frame_done() < 0) { printf("frame %d: the core lost\n", i); return 3; }
+        if (sum_k >= 0)                     /* as the game: the core idle after the frame, before the next stream */
+        {
+            bool made = false;
+            for (int tries = 0; tries < 3 && !made; tries++)
+            {
+                const uint16_t n0 = fx.n_sum;
+                orfx_sum_ask(sum_k);
+                made = orfx_sum_done() == 1 && fx.sum_k == sum_k && fx.n_sum == ((n0 + 1) & 0x7ff);
+            }
+            sums++;
+            if (!made) sum_lost++;
+            else if (fx.sum_q != sum_want) { if (sum_bad++ < 5) printf("frame %d: SUM %d: the core %08x, the game %08x\n", i, sum_k, fx.sum_q, sum_want); }
+            sum_k = -1;
+        }
         int fr0 = fx.frames;
         /* run-length pictures (FX_RLE=0: none), every 16th frame a plain one so the benches see both */
         static const bool rle_on = !(getenv("FX_RLE") && atoi(getenv("FX_RLE")) == 0);
         const int rle = rle_on && (i & 15) != 15;
         if (!orfx_send_frame((i & 1) | rle << 1)) { printf("frame %d: the core could not be brought in step\n", i); return 3; }
         sent = true;
+        for (int k = 0; k < 16; k++)        /* nothing waits to be sent: every page's sum is the core's (the marks) */
+            if (orfx_tile_sum(k) != orfx_sum(&fx, k)) { if (page_bad++ < 5) printf("frame %d: tile RAM page %d is not the core's\n", i, k); }
+        if ((i & 7) == 7) { sum_k = (i >> 3) & 15; sum_want = orfx_tile_sum(sum_k); }
         reference();
         if (fx.frames == fr0) { skipped++; continue; }   /* not drawn (a word lost): the next frame again */
         int diffs = 0, first = -1;
@@ -244,6 +266,8 @@ int main(int argc, char** argv)
     printf("bus: %u words lost (gap=%u pair=%u dup=%u), %u read twice; units failed %u, frames not drawn %u; "
            "units %u, sent again %u\n", n_lost, f_gap, f_pair, f_dup, fx.n_dup, fx.n_bad, skipped,
            orfx_n_units, orfx_n_retry);
+    printf("SUM: %u pages asked, %u wrong, %u not made (the unit wrong 3 times); tile RAM pages not the core's after a "
+           "frame: %u; the graphics %s\n", sums, sum_bad, sum_lost, page_bad, gfx_want == gfx_core ? "right" : "WRONG");
     if (stream_file) fclose(stream_file);
-    return bad_frames ? 2 : 0;
+    return (bad_frames || sum_bad || page_bad || gfx_want != gfx_core) ? 2 : 0;
 }

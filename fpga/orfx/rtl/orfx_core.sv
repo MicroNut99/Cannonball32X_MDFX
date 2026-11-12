@@ -360,6 +360,16 @@ module orfx_core (
     reg [15:0] sel_a;
     reg [11:0] data_left;
     reg        go_req, go_buf, go_rle, rendering;
+    // SUM (kit 13; op 0x7000 | k, like GO only straight after a right CHECK): the core adds up one of its two
+    // memories nothing else checks, as it reads them itself - k 0-15 a page of tile RAM in the SRAM (2,048 words,
+    // 0.3 ms with the console's reads between), k 16 the graphics in the second PSRAM (688,128 words at 10 clocks:
+    // 138 ms). The same sum as a picture's (two words a 32-bit number, the first the high half; modulo 2^32);
+    // status words 16-17 hold it, word 18 says which (bits 15-11) and how many were made (bits 10-0). The game
+    // compares with its own copy (main_32x.cpp fx_sum).
+    reg        sum_req, summing;
+    reg  [4:0] sum_k, sum_kq;
+    reg [31:0] sum_q;
+    reg [10:0] n_sum;
     reg [15:0] e_w;
     reg        e_sync, e_gap, go_ok;
     reg        unit_bad, gap_seen, poison, fresh, chk_sok, show_p;
@@ -382,6 +392,7 @@ module orfx_core (
         m_we <= 1'b0;
         e_push <= 1'b0;
         go_req <= 1'b0;
+        sum_req <= 1'b0;
         show_p <= 1'b0;
         if (rst) begin
             e_st <= E_IDLE; q_rd <= 11'd0; data_left <= 12'd0; sel_pend <= 1'b0; sel_m <= 3'd7; shown <= 1'b0;
@@ -390,7 +401,7 @@ module orfx_core (
             fresh <= 1'b0; p_n <= 9'd0; c_i <= 8'd0; c_ph <= 1'b0;
             reg_xclamp <= 16'd192; reg_flags <= 16'd0; reg_roadctl <= 16'd0; reg_bank0 <= 16'd0; reg_bank1 <= 16'd0;
         end else case (e_st)
-            E_IDLE: if (q_n != 11'd0 & !rendering & !go_req) begin q_rd <= q_rd + 11'd1; e_st <= E_WORD; end
+            E_IDLE: if (q_n != 11'd0 & !rendering & !go_req & !summing & !sum_req) begin q_rd <= q_rd + 11'd1; e_st <= E_WORD; end
             E_WORD: begin e_w <= qq[15:0]; e_sync <= qq[16]; e_gap <= qq[17]; e_st <= E_RUN; end
             E_RUN: begin
                 e_st <= E_IDLE;
@@ -432,6 +443,14 @@ module orfx_core (
                     4'h2: data_left <= e_w[11:0];
                     4'h3: begin                                 // only straight after a right CHECK
                         if (go_ok) begin go_req <= 1'b1; go_buf <= e_w[0]; go_rle <= e_w[1]; end
+                        else begin
+                            if (!unit_bad) n_bad <= n_bad + 16'd1;
+                            unit_bad <= 1'b1; p_n <= 9'd0;
+                        end
+                        go_ok <= 1'b0;
+                    end
+                    4'h7: begin                                 // SUM: only straight after a right CHECK
+                        if (go_ok) begin sum_req <= 1'b1; sum_k <= e_w[4:0]; end
                         else begin
                             if (!unit_bad) n_bad <= n_bad + 16'd1;
                             unit_bad <= 1'b1; p_n <= 9'd0;
@@ -661,7 +680,12 @@ module orfx_core (
         R_SW = 6'd42,   R_SW0 = 6'd43,  R_SW1 = 6'd44, R_SN = 6'd45,   R_SSH = 6'd46, R_SE = 6'd47,  R_SNX = 6'd48,
         R_X0 = 6'd49,   R_X1 = 6'd50,   R_X2 = 6'd51,  R_XG0 = 6'd52,  R_XG1 = 6'd53, R_XD = 6'd54,  R_XEND = 6'd55,
         R_HAND = 6'd56, R_FIN = 6'd57, R_TCH = 6'd58, R_P0 = 6'd59, R_P1 = 6'd60, R_P2 = 6'd61, R_P3 = 6'd62,
-        R_P4 = 6'd63, R_PX = 7'd64, R_SL0 = 7'd65, R_SL1 = 7'd66, R_SL2 = 7'd67;
+        R_P4 = 6'd63, R_PX = 7'd64, R_SL0 = 7'd65, R_SL1 = 7'd66, R_SL2 = 7'd67,
+        R_SMD = 7'd68, R_SM0 = 7'd69, R_SM1 = 7'd70, R_SM2 = 7'd71;
+    reg [19:0] sm_i;                                            // SUM: the word
+    reg [31:0] sm_acc;
+    wire       sm_gfx = sum_kq[4];
+    wire       sm_last = sm_i == (sm_gfx ? 20'd688127 : 20'd2047);
     // (the sprite list's own states: the per-line walk of the frame's list)
     reg [1:0] sl_st;
     reg  [6:0] r_st;
@@ -824,8 +848,8 @@ module orfx_core (
         endcase
     end
 
-    assign st_busy = rendering | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 2'd0, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum)
+    assign st_busy = rendering | summing | sum_req | q_n != 11'd0 | e_st != E_IDLE;
+    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 1'b0, 1'b1, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum); bit 6: kit 13 (SUM)
     assign st_frames = frames;
     assign st_time = time20;
 
@@ -846,8 +870,21 @@ module orfx_core (
         if (rst) begin
             r_st <= R_IDLE; rendering <= 1'b0; frames <= 16'd0; time20 <= 16'd0; slots_last <= 16'd0;
             ovf_last <= 16'd0; lb_wsel <= 1'b0;
+            summing <= 1'b0; sum_q <= 32'd0; sum_kq <= 5'd0; n_sum <= 11'd0;
         end else case (r_st)
             R_IDLE: if (go_req) begin rendering <= 1'b1; r_buf <= go_buf; r_rle <= go_rle; r_div <= 10'd0; r_t20 <= 16'd0; r_st <= R_DRAIN; end
+                    else if (sum_req) begin summing <= 1'b1; sum_kq <= sum_k; sm_i <= 20'd0; sm_acc <= 32'd0; r_st <= R_SMD; end
+            //----------------------------------------------------------------------- SUM
+            R_SMD: if (wq_empty & !sc_busy & !e_push & !o_push) r_st <= R_SM0;      // (the writes before it: in the SRAM)
+            R_SM0: if (sm_gfx) begin if (p_idle) begin p_req <= 1'b1; p_a <= {2'd0, sm_i, 1'b0}; r_st <= R_SM1; end end
+                   else if (sr_idle) begin sr_req <= 1'b1; sr_a <= {3'b100, sum_kq[3:0], sm_i[10:0]}; r_st <= R_SM1; end
+            R_SM1: if (sm_gfx ? p_vld : sr_vld) begin
+                       sm_acc <= sm_acc + (sm_i[0] ? {16'd0, sm_gfx ? p_q : sr_q} : {sm_gfx ? p_q : sr_q, 16'd0});
+                       sm_i <= sm_i + 20'd1;
+                       r_st <= sm_last ? R_SM2 : R_SM0;
+                   end
+                   else if (sm_gfx ? p_idle : sr_idle) r_st <= R_SM0;               // (nothing on the way: ask again)
+            R_SM2: begin sum_q <= sm_acc; n_sum <= n_sum + 11'd1; summing <= 1'b0; r_st <= R_IDLE; end
             R_DRAIN: if (wq_empty & !sc_busy & !o_busy & !e_push) begin
                 o_clear <= 1'b1; tc_valid0 <= 1'b0; tc_valid1 <= 1'b0; s_d <= 7'd0; pl_n <= 7'd0;
                 r_st <= R_P0;
@@ -1166,6 +1203,13 @@ module orfx_core (
                 3'd5: q_s = n_taken;
                 3'd6: q_s = {1'b0, sel_m, data_left};
                 default: q_s = {10'd0, wq_n};
+            endcase
+        else if (c_hi & a3[16:4] == 13'h1302)                              // 0x3D3020-0x3D302F: SUM (kit 13)
+            case (a3[3:1])
+                3'd0: q_s = sum_q[31:16];
+                3'd1: q_s = sum_q[15:0];
+                3'd2: q_s = {sum_kq, n_sum};
+                default: q_s = 16'h0000;
             endcase
     end
 //------------------------------------------------------------------------------------- the MCU's view (debug core

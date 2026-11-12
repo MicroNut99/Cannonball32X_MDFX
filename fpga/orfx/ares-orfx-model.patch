@@ -2176,3 +2176,277 @@ index a21f9ed..7363b4d 100644
 -- 
 2.43.0
 
+From 63f86956515288d8ce5d1b29908a52272471e7cb Mon Sep 17 00:00:00 2001
+From: MicroNut99 <317976051+MicroNut99@users.noreply.github.com>
+Date: Thu, 12 Nov 2026 14:31:52 -0800
+Subject: [PATCH] orfx model: kit 13 - SUM (the core adds up a page of its tile
+ RAM or its graphics: status bit 6, words 16-18); faults tile=N and gfx=1 (a
+ bit wrong in a memory only the core reads), ARES_ORFX_KIT=12 (the core
+ without SUM)
+
+OutRun CD32X's V11 disc asks for the sums and compares with its own copies (CannonballCD32X fpga/orfx/FINDINGS.md,
+"Kit 13 + the V11 disc"). Checked with that disc at the console's timing: no fault - K on its status row, 30 FPS;
+tile=200 - every bit found, its page sent again; gfx=1 - both sums shown; ARES_ORFX_KIT=12 - no SUM sent.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01GSJdoPgGakRdHrBupxApCY
+---
+ README-CD32X.md                             |  2 +
+ README-FPGA-FINDINGS.md                     |  1 +
+ ares/md/cartridge/board/orfx/orfx.h         | 19 +++++++--
+ ares/md/cartridge/board/orfx/orfx_board.h   | 45 +++++++++++++++++----
+ ares/md/cartridge/board/orfx/orfx_model.inc | 37 +++++++++++++++++
+ 5 files changed, 94 insertions(+), 10 deletions(-)
+
+diff --git a/README-CD32X.md b/README-CD32X.md
+index 17d1975..3998396 100644
+--- a/README-CD32X.md
++++ b/README-CD32X.md
+@@ -132,6 +132,8 @@ a run with no trap and with the faults handled is the least to ask before a cons
+ | SLOTS | orfx | more than 253 colours in a frame | no |
+ | ROM1_READ | everdrive-pro.cpp, orfx | the console read banks 16-30 while the core is on (the core's PSRAM: on the console the answer is the core's bus) | yes |
+ | `ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F,pic=N,st=N` | orfx | inject: a word in N read twice / lost / two in a row lost (A17 then looks right: only the CHECK's count catches it); the core K times slower; the core hangs after F frames; `pic`: 1 read in N of the picture, its colours or its line table arrives as another word (the console's blinking pixels, OutRun run 11: the V9 disc counts them - `E<n>/<m>` - and reads the picture again); `st`: a status word with a bit wrong (the game reads those until two reads agree). The words given wrong are counted at the end | |
++| `ARES_ORFX_FAULT=tile=N,gfx=1` | orfx | inject into the memories only the core reads (no check on the bus sees them): `tile`: every N frames one bit of the core's tile RAM turns over; `gfx`: one bit of its copy of the graphics is wrong from the start. OutRun's V11 disc asks the core (kit 13: `SUM`, status bit 6, words 16-18) for the sum of a page of tile RAM every 8th picture and of the graphics before the first one, compares with its own and sends a wrong page again: its lower status row ends in `K`, or in `!` with `GFX <the core's>/<the game's> TILE <pages> P<last>` above every other second. The sums asked are counted at the end | |
++| `ARES_ORFX_KIT=12` | orfx | the core as kit 12 had it: no SUM (status bit 6 clear; a SUM word is a BAD_OP trap). What a V11 disc meets on a kit 12 rbf: it must send none | |
+ | `ARES_EDP_USB=period=P,len=L,at=A,chip=C` | everdrive-pro.cpp (any model) | inject a USB read of the cart's memory (edlink memrd): every P ms, L bytes from MCU address A on PSRAM chip C (0: banks 0-15, 1: banks 16-31), ~1 byte a us; a console read of that chip meanwhile gets the word at the MCU's address, as krikzz's mem_ctrl does. `[edp usb]` lines, a count at the end | |
+ | `ARES_32X_TRAP=1` | md/m32x (`m32xTrap`) | an SH2 access to the VDP registers, frame buffer or palette while FM = 0, a 68000 one while FM = 1 (the console makes the SH2 wait there; ares let it through) | |
+ | chip 1 is the engine's | everdrive-pro.cpp (dracx, gotx) | a console read of banks 16-30 once DraculaX's engine is on | |
+diff --git a/README-FPGA-FINDINGS.md b/README-FPGA-FINDINGS.md
+index 5dad37b..a11dd80 100644
+--- a/README-FPGA-FINDINGS.md
++++ b/README-FPGA-FINDINGS.md
+@@ -189,6 +189,7 @@ The log, run by run: CannonballCD32X `fpga/orfx/FINDINGS.md`.
+ | lost and doubled words | `ARES_ORFX_FAULT=gap=N,pair=N,dup=N` | 1 word in N lost / two in a row lost / read twice | the console's address bus strays for 40 ns now and then; what the game's resend path must survive |
+ | a slow or dead core | `ARES_ORFX_FAULT=slow=K,hang=F` | the core K times slower; hangs after F frames | run 4, run 9 |
+ | **a word read wrong** | `ARES_ORFX_FAULT=pic=N,st=N` | 1 read in N of the picture, its colours or its line table arrives as another word; a status word with a bit wrong | run 11: pixels blinking in fixed places. OutRun's V9 disc adds the picture up against the core's sum and reads it again (status line `E<n>/<m>`); V8 shows the wrong pixels in ares as the console did |
++| **a memory only the core reads** | `ARES_ORFX_FAULT=tile=N,gfx=1`; `ARES_ORFX_KIT=12` | every N frames a bit of the core's tile RAM turns over; a bit of its graphics is wrong from the start; the core without the command that finds them | nothing on the bus shows these (run 10's stray tiles stayed until the game wrote the word again). OutRun's kit 13 core adds a memory up on request (`SUM`), the V11 disc compares with its own copy and sends a wrong page again. A check a newer disc makes must be skipped on an older core: run the disc against both |
+ | **a USB read of the cart** | `ARES_EDP_USB=period=P,len=L,at=A,chip=C` (any EverDrive model) | every P ms a console read of that PSRAM chip gets the word at the MCU's address | section 6's first "cannot trap", now injectable: OutRun freezes in ares exactly as Dracula X froze on the console |
+ 
+ **What the console showed that ares did not** (each cost at least one run; the first four are the report for whoever
+diff --git a/ares/md/cartridge/board/orfx/orfx.h b/ares/md/cartridge/board/orfx/orfx.h
+index 7debf93..12eabca 100644
+--- a/ares/md/cartridge/board/orfx/orfx.h
++++ b/ares/md/cartridge/board/orfx/orfx.h
+@@ -80,6 +80,16 @@ extern "C" {
+                                        that has not failed. Wrong (or a gap): the unit fails - status bit 9 until the
+                                        next SYNC, the wrong-unit count +1, the GO not run. The game reads the status
+                                        after each frame (orfx_verdict, port/orfx/orfx_send.cpp) and sends again */
++#define ORFX_OP_SUM      0x7000     /* (kit 13, status bit 6) 0x7000 | k: the core adds up a memory nothing else checks,
++                                       as it reads it itself - k 0-15 a page of tile RAM (2,048 words, 0.2 ms), k 16
++                                       the graphics in the second PSRAM (688,128 words, 110 ms). Like GO: only straight
++                                       after a right CHECK; the core is busy meanwhile. The sum (a picture's kind: two
++                                       words a 32-bit number, the first the high half, modulo 2^32) is status words
++                                       16-17 (ORFX_STATUS + 0x20, + 0x22); word 18 (+ 0x24): k in bits 15-11, the
++                                       sums made so far in bits 10-0 */
++#define ORFX_SUM_GFX     16
++#define ORFX_GFX_WORDS   0xA8000    /* 0x150000 bytes: sprites, tiles, road */
++#define ORFX_NO_SUM      0xFFFFFFFFu /* (the launcher's mark: no sum of the graphics there) */
+ #define ORFX_OP_NOP      0x0000
+ #define ORFX_PEND        256        /* a unit's writes (DATA words) at most: they wait in the core until its right
+                                        CHECK, so a unit out of step writes nothing; more: the unit fails */
+@@ -101,9 +111,9 @@ enum {                              /* ORFX_M_REG */
+     ORFX_R_COUNT   = 8
+ };
+ enum { ORFX_W = 320, ORFX_H = 224, ORFX_SLOT_FIRST = 1, ORFX_SLOT_LAST = 253 };
+-/* status (word 2): bit 0 busy (drawing, loading or words queued), bit 2 the key taken, bit 3 the core can draw
+-   run-length pictures, bit 4 the buffer shown, bit 5 kit 12 or later (every answer from a register that changes
+-   100 ns or more after the address; the picture's sum in the line table),
++/* status (word 2): bit 0 busy (drawing, adding up, loading or words queued), bit 2 the key taken, bit 3 the core
++   can draw run-length pictures, bit 4 the buffer shown, bit 5 kit 12 or later (every answer from a register that
++   changes 100 ns or more after the address; the picture's sum in the line table), bit 6 kit 13 or later (SUM),
+    bit 8 the queue overflowed, bit 9 the unit since the last SYNC failed, bit 10 it had a gap (a word lost: the
+    core ignored the rest, so nothing wrong was written) */
+ 
+@@ -124,6 +134,8 @@ typedef struct {
+     uint16_t sum, cnt, n_bad, n_chk, n_dup, n_taken;
+     int q_tog; uint16_t q_last, q_key;      /* the bus: the last address taken (A16-A1), its A17; the scramble */
+     int shown, load_req;                    /* SHOW's buffer; a LOAD was asked (the bus side does it) */
++    int sum_req, sum_k; uint32_t sum_q; uint16_t n_sum;     /* SUM: one was asked (the bus side: its time), which,
++                                               the sum, how many so far */
+     uint16_t* line13;                       /* GO draws its 13-bit pixels here too (the PC bench), or 0 */
+     int n_pend;                             /* the unit's writes, waiting for its right CHECK (ORFX_PEND at most) */
+     int8_t pend_m[256]; uint16_t pend_a[256], pend_d[256];
+@@ -140,6 +152,7 @@ int      orfx_cmd(orfx_t* f, int a17, uint16_t a);            /* a read of the c
+ void     orfx_word(orfx_t* f, uint16_t w);                    /* one word of the stream, in step */
+ void     orfx_sync(orfx_t* f);                                /* a read of ORFX_SYNC */
+ #define  ORFX_SYNC_WORD 0x10000u   /* the sender's put() gets this for a SYNC (its words are 32-bit for that) */
++uint32_t orfx_sum(const orfx_t* f, int k);                    /* SUM k as the core makes it */
+ void     orfx_draw(orfx_t* f, int buf, uint16_t* line13);     /* the frame (buf: 0/1, + 2 run-length; line13: the
+                                                                  13-bit pixels, or 0) */
+ uint32_t orfx_cycles(const orfx_t* f);                        /* the RTL's clocks for the last frame (estimate) */
+diff --git a/ares/md/cartridge/board/orfx/orfx_board.h b/ares/md/cartridge/board/orfx/orfx_board.h
+index b6577fd..275d7d1 100644
+--- a/ares/md/cartridge/board/orfx/orfx_board.h
++++ b/ares/md/cartridge/board/orfx/orfx_board.h
+@@ -24,6 +24,14 @@
+ //              adds the picture up against the core's sum and reads it again (its status line: E<n>); a V8 disc
+ //              shows the wrong pixels, as the console did
+ //      st=N    a status word arrives wrong (1 read in N): the game reads those until two reads agree
++//      tile=N  every N frames one bit of the core's tile RAM turns over (its SRAM, which only the core reads): a V11
++//              disc asks a kit 13 core for the sum of a page every 8th picture, finds the page and sends it again
++//              (its status row: K becomes !, then GFX .. TILE <n> P<page> every other second)
++//      gfx=1   one bit of the core's copy of the graphics is wrong from the start (its PSRAM): a V11 disc compares
++//              the core's sum with its own before the first picture (GFX <the core's>/<the game's>)
++//
++//  ARES_ORFX_KIT   = 12: the core as kit 12 had it - no SUM (status bit 6 clear, words 16-18 zero; a SUM word is a
++//                    BAD_OP trap: a game must not send one to a core that does not say it can)
+ //
+ //All the traps and faults of this build, in one table: README-CD32X.md, "Error traps and injected faults".
+ //Traps (the code, what it means, fatal = what "stop" stops on):
+@@ -60,14 +68,17 @@ struct OrFxTraps {
+   static constexpr bool fatal[COUNT] = {true, false, false, true, true, true, true, true, false, true, true, false, true, false};
+   u32 n[COUNT] = {};
+   int mode = 1;                          //0 off, 1 log, 2 stop
+-  u32 fDup = 0, fGap = 0, fPair = 0, fSlow = 1, fHang = 0, fPic = 0, fSt = 0;
+-  u32 nPic = 0, nSt = 0;                 //(words given wrong on purpose)
++  u32 fDup = 0, fGap = 0, fPair = 0, fSlow = 1, fHang = 0, fPic = 0, fSt = 0, fTile = 0, fGfx = 0;
++  u32 nPic = 0, nSt = 0, nTile = 0;      //(words given wrong on purpose; bits of tile RAM turned over)
++  u32 nSum = 0;                          //(sums the game asked for)
++  u32 kit = 13;                          //(ARES_ORFX_KIT)
+   u32 rnd = 12345;
+   auto oneIn(u32 k) -> bool { if(!k) return false; rnd = rnd * 1103515245u + 12345u; return (rnd >> 8) % k == 0; }
+   bool summaryAt = false;
+ 
+   OrFxTraps() {
+     if(auto e = getenv("ARES_ORFX_TRAP")) mode = !strcmp(e, "off") ? 0 : !strcmp(e, "stop") ? 2 : 1;
++    if(auto e = getenv("ARES_ORFX_KIT")) { kit = (u32)atoi(e); fprintf(stderr, "[orfx] the core as kit %u\n", kit); }
+     if(auto e = getenv("ARES_ORFX_FAULT")) {
+       const char* p = e;
+       while(*p) {
+@@ -76,10 +87,11 @@ struct OrFxTraps {
+         if(!strncmp(p, "dup", 3)) fDup = v; else if(!strncmp(p, "gap", 3)) fGap = v; else if(!strncmp(p, "pair", 4)) fPair = v;
+         else if(!strncmp(p, "slow", 4)) fSlow = v ? v : 1; else if(!strncmp(p, "hang", 4)) fHang = v;
+         else if(!strncmp(p, "pic", 3)) fPic = v; else if(!strncmp(p, "st", 2)) fSt = v;
++        else if(!strncmp(p, "tile", 4)) fTile = v; else if(!strncmp(p, "gfx", 3)) fGfx = v;
+         p = strchr(q, ','); if(!p) break; p++;
+       }
+-      fprintf(stderr, "[orfx] faults injected: dup=%u gap=%u pair=%u slow=%u hang=%u pic=%u st=%u\n", fDup, fGap, fPair, fSlow, fHang, fPic, fSt);
+-      if(fPic || fSt) { summaryAt = true; atexit(summary); }   //(their counts at the end, trap or no trap)
++      fprintf(stderr, "[orfx] faults injected: dup=%u gap=%u pair=%u slow=%u hang=%u pic=%u st=%u tile=%u gfx=%u\n", fDup, fGap, fPair, fSlow, fHang, fPic, fSt, fTile, fGfx);
++      if(fPic || fSt || fTile || fGfx) { summaryAt = true; atexit(summary); }   //(their counts at the end, trap or no trap)
+     }
+   }
+   static auto self() -> OrFxTraps& { static OrFxTraps t; return t; }
+@@ -90,6 +102,8 @@ struct OrFxTraps {
+     for(u32 i = 0; i < COUNT; i++) if(t.n[i]) fprintf(stderr, "  %s %u", names[i], t.n[i]);
+     fprintf(stderr, "\n");
+     if(t.fPic || t.fSt) fprintf(stderr, "[orfx] words given wrong on purpose: picture/colours/line table %u, status %u\n", t.nPic, t.nSt);
++    if(t.fTile || t.fGfx) fprintf(stderr, "[orfx] bits turned over in the core's own memories: tile RAM %u, the graphics %u\n", t.nTile, t.fGfx ? 1u : 0u);
++    if(t.nSum) fprintf(stderr, "[orfx] sums the game asked the core for (SUM): %u\n", t.nSum);
+   }
+   auto trap(u32 code, u32 frame, u64 us, const char* fmt, ...) -> void {
+     if(!summaryAt) { summaryAt = true; atexit(summary); }
+@@ -161,11 +175,14 @@ struct OrFx {
+     }
+     if(local < ORFX_PIC_PAL + 0x200) { v = f->slotpal[shown()][(local - ORFX_PIC_PAL) >> 1]; return true; }
+     if(local >= ORFX_PIC_LT && local < ORFX_PIC_LT + 0x200) { v = f->lt[shown()][(local - ORFX_PIC_LT) >> 1]; return true; }   //(a run-length picture's lines; its sum)
+-    if(local >= ORFX_STATUS && local < ORFX_STATUS + 0x20) {
++    if(local >= ORFX_STATUS && local < ORFX_STATUS + 0x30) {
+       switch((local - ORFX_STATUS) >> 1) {
++      case 16: v = t.kit >= 13 ? f->sum_q >> 16 : 0; break;      //(kit 13: SUM - the sum, which, how many so far)
++      case 17: v = t.kit >= 13 ? (u16)f->sum_q : 0; break;
++      case 18: v = t.kit >= 13 ? (u16)(f->sum_k << 11 | f->n_sum) : 0; break;
+       case 0: v = 0x4f52; break;
+       case 1: v = 0x4658; break;
+-      case 2: v = (busy(us) ? 1 : 0) | 4 | 8 | 0x20 | shown() << 4 | (f->bad ? 0x200 : 0) | (f->gap ? 0x400 : 0); break;   //(bit 3: run-length pictures; bit 5: kit 12 - the picture's sum)
++      case 2: v = (busy(us) ? 1 : 0) | 4 | 8 | 0x20 | (t.kit >= 13 ? 0x40 : 0) | shown() << 4 | (f->bad ? 0x200 : 0) | (f->gap ? 0x400 : 0); break;   //(bit 3: run-length pictures; bit 5: kit 12 - the picture's sum; bit 6: kit 13 - SUM)
+       case 3: v = f->frames; break;
+       case 4: v = lastTime20; break;
+       case 5: v = f->slots[shown()]; break;
+@@ -210,7 +227,8 @@ struct OrFx {
+       u16 w = a ^ (u16)(f->q_key + ORFX_KEY_STEP);
+       if(!f->data_left && f->sel_m >= -1) {
+         u32 op = w >> 12;
+-        if(op > 6) t.trap(OrFxTraps::BAD_OP, f->frames, us, "command %04x", w);
++        if(op > 7 || (op == 7 && t.kit < 13)) t.trap(OrFxTraps::BAD_OP, f->frames, us, "command %04x", w);
++        if(op == 7 && (w & 0xfff) > ORFX_SUM_GFX) t.trap(OrFxTraps::BAD_OP, f->frames, us, "SUM of memory %u", w & 0xfff);
+         if(op == 1 && (w & 7) > 5) t.trap(OrFxTraps::BAD_OP, f->frames, us, "SELECT of memory %u", w & 7);
+         if(op == 2) {
+           static const u32 size[6] = {0x8000, 0x800, 0x400, 0x800, 0x1000, ORFX_R_COUNT};
+@@ -238,8 +256,14 @@ struct OrFx {
+       grab(gt, ORFX_GFX_TILES, 0x40000);
+       grab(gr, ORFX_GFX_ROAD, 0x10000);
+       f->gfx_sprites = gs.data(); f->gfx_tiles = gt.data(); f->gfx_road = gr.data();
++      if(t.fGfx) gs[0x4321] ^= 0x10;     //(fault: one bit of the core's graphics)
+       busyUntil = us + 20000;            //(the RTL copies the tiles into its SRAM: about 20 ms)
+     }
++    if(f->sum_req) {                     //a SUM: the core adds up as fast as it reads (the RTL: 10 clocks a word of
++      f->sum_req = 0;                    //the PSRAM, 7 of the SRAM with the console's reads between)
++      t.nSum++;
++      busyUntil = us + ((f->sum_k & 16) ? 137600 : 300) * t.fSlow;
++    }
+     if(f->frames != fr0) {               //a GO drew a frame
+       u32 c = orfx_cycles(f) * t.fSlow;
+       busyUntil = us + c / 50;
+@@ -249,6 +273,13 @@ struct OrFx {
+       if(f->n.spr_line_max > 1024) t.trap(OrFxTraps::RUNAWAY, f->frames, us, "a sprite line read %u words", f->n.spr_line_max);
+       if(f->overflow[drawing]) t.trap(OrFxTraps::SLOTS, f->frames, us, "%d pixels without a slot", f->overflow[drawing]);
+       if(t.fHang && f->frames >= t.fHang && !hung) { hung = true; fprintf(stderr, "[orfx] fault: the core hangs at frame %u\n", f->frames); }
++      if(t.fTile && f->frames % t.fTile == 0) {   //(fault: a bit of tile RAM, after this frame was drawn)
++        t.rnd = t.rnd * 1103515245u + 12345u;
++        u32 a = (t.rnd >> 8) & 0x7fff;
++        f->tile[a] ^= (u16)(1u << (t.rnd >> 24 & 15));
++        t.nTile++;
++        if(t.nTile <= 20) fprintf(stderr, "[orfx] fault: tile RAM word 0x%04x (page %u) after frame %u\n", a, a >> 11, f->frames);
++      }
+     }
+   }
+ };
+diff --git a/ares/md/cartridge/board/orfx/orfx_model.inc b/ares/md/cartridge/board/orfx/orfx_model.inc
+index 7363b4d..d223d35 100644
+--- a/ares/md/cartridge/board/orfx/orfx_model.inc
++++ b/ares/md/cartridge/board/orfx/orfx_model.inc
+@@ -13,6 +13,32 @@
+ static uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+ static uint16_t be16(const uint8_t* p) { return (uint16_t)(p[0] << 8 | p[1]); }
+ 
++/* SUM: a memory as the core reads it, its words two at a time as 32-bit numbers (the first the high half), added up
++   modulo 2^32. k 0-15: a page of tile RAM (2,048 words); k 16: the graphics (sprites, tiles, road: 688,128 words) */
++uint32_t orfx_sum(const orfx_t* f, int k)
++{
++    uint32_t sum = 0;
++    if (k & 16)
++    {
++        const uint8_t* part[3] = { f->gfx_sprites, f->gfx_tiles, f->gfx_road };
++        const uint32_t len[3] = { 0x100000, 0x40000, 0x10000 };
++        uint32_t i = 0;
++        for (int p = 0; p < 3; p++)
++            for (uint32_t b = 0; b < len[p]; b += 2, i++)
++            {
++                const uint32_t v = (uint32_t)part[p][b] << 8 | part[p][b + 1];
++                sum += (i & 1) ? v : v << 16;
++            }
++    }
++    else
++        for (uint32_t i = 0; i < 0x800; i++)
++        {
++            const uint32_t v = f->tile[(uint32_t)(k & 15) * 0x800 + i];
++            sum += (i & 1) ? v : v << 16;
++        }
++    return sum;
++}
++
+ void orfx_init(orfx_t* f, const uint8_t* sprites, const uint8_t* tiles, const uint8_t* road)
+ {
+     memset(f, 0, sizeof(*f));
+@@ -138,6 +164,17 @@ void orfx_word(orfx_t* f, uint16_t w)
+             else fail(f);
+             f->go_ok = 0;
+             break;
++        case ORFX_OP_SUM:                           /* (kit 13) the same rule */
++            if (f->go_ok)
++            {
++                f->sum_k = w & 0x1f;
++                f->sum_q = orfx_sum(f, f->sum_k);
++                f->n_sum = (f->n_sum + 1) & 0x7ff;
++                f->sum_req = 1;                     /* (the bus side: the time it takes) */
++            }
++            else fail(f);
++            f->go_ok = 0;
++            break;
+         case ORFX_OP_SHOW: if (fresh) f->shown = w & 1; break;
+         case ORFX_OP_LOAD: if (fresh) f->load_req = 1; break;
+         default: break;                             /* NOP */
+-- 
+2.43.0
+

@@ -33,4 +33,21 @@ bool orfx_send_frame(int buf);
    -1 the core is lost */
 int  orfx_frame_done();
 extern uint32_t orfx_n_units, orfx_n_retry, orfx_n_skipped;   /* (for the reports) */
+
+/* SUM (kit 13: the core's status bit 6; fpga/orfx/model/orfx.h): the core adds up one of the two memories nothing
+   else checks, as it reads them itself - k 0-15 a page of tile RAM (in its SRAM), ORFX_SUM_GFX (16) the graphics (in
+   its PSRAM). orfx_sum_ask sends the unit (SYNC, CHECK of nothing, SUM k), with the core idle; the core is busy
+   0.3 ms for a page, 140 ms for the graphics. Then orfx_sum_done: 1 the unit arrived (the platform reads the sum,
+   status words 16-17, and word 18: k in bits 15-11, the sums made so far in bits 10-0 - one more than before);
+   0 it arrived wrong (ask again); -1 the core is lost. */
+void     orfx_sum_ask(int k);
+int      orfx_sum_done();
+/* what the core must answer. A page of tile RAM, from the game's own: right when nothing waits to be sent - straight
+   after orfx_send_frame returned true, before the game's next tick (the core's copy changes with a frame's units
+   only). orfx_tile_again: the page goes with the next frame again, whole (its sum was wrong) */
+uint32_t orfx_tile_sum(int k);
+void     orfx_tile_again(int k);
+/* the graphics, from OUTRUN.PAK's sections as they lie in the file (sprites 1 MB, tiles 256 KB, the road 512 x 512
+   bytes: the core's copy has it packed, tools/or_sdpack.py) */
+uint32_t orfx_gfx_sum(const uint8_t* sprites, const uint8_t* tiles, const uint8_t* road512);
 #endif
