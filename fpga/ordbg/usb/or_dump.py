@@ -65,9 +65,14 @@ def main():
         print('  renderer state %d at line %d  flags %04X  queue %d  SRAM written %d read %d  PSRAM read %d  '
               'console picture reads %d  shown %d' % (fx[5] >> 8, fx[5] & 255, fx[6], fx[7], fx[11],
               fx[12], fx[13], fx[10], (fx[15] >> 14) & 1))
-        print('  MCU (USB) accesses of the cart memory while the core ran: %d%s' % (fx[15] & 0xFFF,
+        mcu, wd, heal = fx[15] >> 8 & 15, fx[15] >> 4 & 15, fx[15] & 15
+        print('  MCU (USB) accesses of the cart memory while the core ran: %d%s' % (mcu,
               '  << A FAULT: each takes the memory from the console and the core (DraculaX CD32X docs/177-178)'
-              if fx[15] & 0xFFF else ' (none: right)'))
+              if mcu else ' (none: right)'))
+        print('  PSRAM requests the sprite fetcher had to ask again: %d (15 = 15 or more)' % heal)
+        print('  watchdog bites (the renderer 21 ms in one state): %d%s' % (wd,
+              '  << the first: state %d at line %d ("SRAM read" above shows this instead)' % (fx[12] >> 8, fx[12] & 255)
+              if wd else ''))
         print('  (counters are 16-bit and wrap; flags: e_st o_st sf_ph p_busy sc_busy sc_pend wq_full rendering d_busy o_busy go_req sel_pend)')
     names = VALUES_FX if r(64 + 12) & 4 else VALUES
     print('values: ' + '  '.join('%s=%d' % (names[i], r(64 + i)) for i in range(16)))

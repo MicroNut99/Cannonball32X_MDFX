@@ -22,7 +22,9 @@ if fx[15] & 0x8000:                   # the renderer is on: its own counters (re
     print('    FPGA: frames %d  words %d (twice %d, units wrong %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '
           'SRAM wr %d rd %d  PSRAM rd %d  console pic reads %d  flags %04X%s' % (
           fx[1], fx[2], fx[3], fx[4], fx[8], fx[9], fx[14], fx[5] >> 8, fx[5] & 255, fx[7], fx[11], fx[12], fx[13],
-          fx[10], fx[6], '' if not fx[15] & 0xFFF else
-          '  !! MCU MEMORY ACCESSES %d: USB took the cart memory while the core ran (a fault)' % (fx[15] & 0xFFF)))
+          fx[10], fx[6],
+          ('' if not fx[15] >> 8 & 15 else '  !! MCU MEMORY ACCESSES %d: USB took the cart memory while the core ran (a fault)' % (fx[15] >> 8 & 15)) +
+          ('' if not fx[15] & 15 else '  !! PSRAM requests asked again %d' % (fx[15] & 15)) +
+          ('' if not fx[15] >> 4 & 15 else '  !! WATCHDOG %d: the renderer was stuck in state %d at line %d (SRAM rd shows this now)' % (fx[15] >> 4 & 15, fx[12] >> 8, fx[12] & 255))))
 else:
     print('    FPGA: renderer off (%04X)' % fx[15])

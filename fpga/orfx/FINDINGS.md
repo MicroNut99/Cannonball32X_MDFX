@@ -141,6 +141,27 @@ Checked:
   **OutRun froze** in the attract mode (the frame count stopped at 0x051F, the music went on) after 1,656 console reads
   got the MCU's word. The same freeze DraculaX CD32X had on the console: the rule below is not optional.
 
+## Run 9 (kit 8: V6 disc, core cb575fba, 11 Nov 23:16): the commands arrive; the renderer stuck in its 3rd frame
+
+- **V6's stream works on the console**: 15,136 words taken, none read twice, no unit wrong, no MCU access. The core
+  drew 2 frames and started the 3rd (GO 3, SHOW 2).
+- **It stopped at line 163 of the 3rd frame**, for good: renderer state 42 (R_SW: waiting for a sprite word), the
+  sprite fetcher waiting for its second PSRAM word (sf_ph 3), **the PSRAM channel idle** and no word on the way; the
+  PSRAM read count stood still for 20 s. After 2 s the game posted `4B6E` and the SH2s drew (6 FPS).
+- By the RTL that state cannot be reached (every request gives one answer), and 1,500 frames in Verilator - with
+  random sprite graphics too - never reach it. The 3rd frame is the first one drawn **while the console reads the
+  picture**. The cause is not proven. What was wrong by construction: the two memory channels decided "busy / again
+  / done" on the console's pins themselves (`con_r`, `con_s` = the pin OR its synchronised copies): **an asynchronous
+  signal into several registers of one decision** - each can take it differently, leaving a channel idle with its
+  answer never given. Changed for kit 9:
+  1. the channels decide on the 2-flip-flop copies only (the pins still switch the memory's bus at once);
+  2. a PSRAM request made while the channel is busy is kept (p_pend), as the SRAM channel always did;
+  3. the sprite fetcher asks again when it waits and nothing is on the way (counted: "requests asked again");
+  4. **a watchdog**: the renderer 21 ms in one state at one line hands the line on as it is and goes on; the first
+     bite's state and line are kept for the report ("WATCHDOG" in the poll line).
+- Rule for any core: **an asynchronous input goes through two flip-flops before any state machine reads it, and
+  every wait has a way out that is counted.** The pin itself only for what must follow the pin (the bus mux).
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -149,7 +170,8 @@ Checked:
 | CHECK sum + count | the core | a unit out of step without a gap (two words lost, a SYNC lost): nothing written | V6 benches |
 | words read twice | the core, status word 11; registers 80-95 word 3 | the same read seen twice: dropped and counted | V5 Verilator 40,692 |
 | units wrong | the core, status word 12; registers word 4; `or_poll.py` "units wrong" | every failed unit | |
-| **MCU memory accesses** | the core, registers 80-95 word 15 bits 11-0; `or_poll.py` "!! MCU MEMORY ACCESSES"; `or_dump.py` | the USB side reading or writing the cart's memory while the core is on: it takes the memory from the console and the core (krikzz mem_ctrl; DraculaX CD32X docs/177-178, what froze its v14-v25) | |
+| **MCU memory accesses** | the core, registers 80-95 word 15 bits 11-8; `or_poll.py` "!! MCU MEMORY ACCESSES"; `or_dump.py` | the USB side reading or writing the cart's memory while the core is on: it takes the memory from the console and the core (krikzz mem_ctrl; DraculaX CD32X docs/177-178, what froze its v14-v25) | |
+| requests asked again / the watchdog | the core, registers 80-95 word 15 (bits 3-0 / 7-4; MCU accesses bits 11-8), word 12 after a bite; `or_poll.py` "!!" | the sprite fetcher waiting with no PSRAM read on the way; the renderer 21 ms in one state (the line handed on, the frame goes on) | run 9: the stop these now catch |
 | the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
 | the core stopped / the slave stopped | the game (`fx_idle` 2 s; the copy wait) | `4B6E` / `4B6D`, then `4BF0` and the core's state words posted; the SH2s draw | run 4 |
 | ordbg window counts and trail | `fpga/ordbg` (registers 0-79), `or_dump.py` | which cart windows the console reaches, the last accesses | run 8: window 6 never |

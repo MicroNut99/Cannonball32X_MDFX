@@ -144,8 +144,13 @@ module orfx_core (
         r1_ff <= {r1_ff[0], con_rom1};
         s_ff  <= {s_ff[0], pic_rd};
     end
-    wire con_r = r1_ff[1] | r1_ff[0] | con_rom1;
-    wire con_s = s_ff[1] | s_ff[0] | pic_rd;
+    // The engine's state machines decide on the synchronised copies only (r1_ff[1], s_ff[1]). Until kit 8 they used
+    // the pin itself as well: an asynchronous signal into several registers of one decision (busy, the valid pulse,
+    // the count) can be taken differently by each - a channel left idle with its answer never given. Run 9 on the
+    // console stopped that way (the sprite fetcher waiting for a word, the PSRAM channel idle). Each access is
+    // watched 2 clocks past its last use of the pins, which is what the two flip-flops need.
+    wire con_r = r1_ff[1];
+    wire con_s = s_ff[1];
 
 //------------------------------------------------------------------------------------- the command queue
     // A word: a read at 0x380000 + T*0x20000 + 2*a. T (A17) alternates word to word, 1 first after the key or a
@@ -189,17 +194,19 @@ module orfx_core (
 //------------------------------------------------------------------------------------- the PSRAM channel
     // p_req (a clock, when p_idle): read the word at p_a (a byte address in the second PSRAM).
     // p_vld (a clock): p_q is it. 5 clocks with the address and OE (100 ns: 70 ns parts), 2 of watching.
-    reg        p_req, p_vld, p_busy, p_hit;
-    reg [22:0] p_a;
+    reg        p_req, p_vld, p_busy, p_hit, p_pend;
+    reg [22:0] p_a, p_pa;
     reg [15:0] p_q;
     reg  [2:0] p_cnt;
-    wire       p_idle = !p_busy & !p_req;
+    wire       p_idle = !p_busy & !p_req & !p_pend;
     always @(posedge clk) begin
         p_vld <= 1'b0;
-        if (rst) begin p_busy <= 1'b0; r_oe <= 1'b0; end
+        if (rst) begin p_busy <= 1'b0; p_pend <= 1'b0; r_oe <= 1'b0; end
         else if (!p_busy) begin
             if (p_req) begin p_busy <= 1'b1; p_cnt <= 3'd0; p_hit <= 1'b0; r_addr <= p_a; r_oe <= 1'b1; end
+            else if (p_pend) begin p_busy <= 1'b1; p_pend <= 1'b0; p_cnt <= 3'd0; p_hit <= 1'b0; r_addr <= p_pa; r_oe <= 1'b1; end
         end else begin
+            if (p_req) begin p_pend <= 1'b1; p_pa <= p_a; end   // (a request while busy is kept, never lost)
             p_cnt <= p_cnt + 3'd1;
             if (con_r) p_hit <= 1'b1;
             if (p_cnt == 3'd4) begin p_q <= rom1_do; r_oe <= 1'b0; end
@@ -670,6 +677,11 @@ module orfx_core (
     // the sprite word fetcher: two PSRAM reads for a 32-bit word, started by the walk, the next word fetched
     // while the current one is drawn (sf_go: start at sf_go_a; sf_rdy: sf_px is the word at sf_a for sprite sf_gen)
     reg        sf_go, sf_rdy;
+    reg  [3:0] n_heal, n_wd;                                    // requests asked again; watchdog bites (saturating)
+    reg [20:0] wd_cnt;
+    reg  [6:0] wd_st0;
+    reg  [7:0] wd_y0;
+    reg [15:0] wd_st;                                           // {state, line} at the first bite
     reg [15:0] sf_go_a, sf_a;
     reg  [1:0] sf_ph;
     reg [31:0] sf_px;
@@ -991,11 +1003,34 @@ module orfx_core (
             else case (sf_ph)
                 2'd1: if (p_idle) begin p_req <= 1'b1; p_a <= {3'd0, s_bank, sf_a, 2'b00}; sf_ph <= 2'd2; end
                 2'd2: if (p_vld) begin sf_px[31:16] <= p_q; p_req <= 1'b1; p_a <= {3'd0, s_bank, sf_a, 2'b10}; sf_ph <= 2'd3; end
+                      else if (p_idle) begin                    // waiting, and nothing on the way: ask again
+                          p_req <= 1'b1; p_a <= {3'd0, s_bank, sf_a, 2'b00};
+                          if (n_heal != 4'hF) n_heal <= n_heal + 4'd1;
+                      end
                 2'd3: if (p_vld) begin sf_px[15:0] <= p_q; sf_ph <= 2'd0; sf_rdy <= 1'b1; end
+                      else if (p_idle) begin
+                          p_req <= 1'b1; p_a <= {3'd0, s_bank, sf_a, 2'b10};
+                          if (n_heal != 4'hF) n_heal <= n_heal + 4'd1;
+                      end
                 default: ;
             endcase
             if (r_st == R_SW & sf_have) sf_rdy <= 1'b0;
         end
+        // the watchdog: the renderer in one state at one line for 21 ms (2^20 clocks) is stuck, whatever the cause.
+        // Its state is kept for the report (wd_st), the line is handed on as it is and the frame goes on: a bad
+        // line, not a game without its renderer.
+        wd_st0 <= r_st; wd_y0 <= y;
+        if (rst | !rendering | wd_st0 != r_st | wd_y0 != y) wd_cnt <= 21'd0;
+        else if (!wd_cnt[20]) wd_cnt <= wd_cnt + 21'd1;
+        else begin
+            wd_cnt <= 21'd0;
+            if (n_wd != 4'hF) n_wd <= n_wd + 4'd1;
+            if (n_wd == 4'd0) wd_st <= {1'b0, r_st, y};
+            sf_ph <= 2'd0; sf_rdy <= 1'b0;
+            r_st <= r_st == R_FIN ? R_IDLE : (r_st == R_HAND ? R_FIN : R_HAND);
+            if (r_st == R_FIN) rendering <= 1'b0;
+        end
+        if (rst) begin n_heal <= 4'd0; n_wd <= 4'd0; wd_st <= 16'd0; end
     end
 //------------------------------------------------------------------------------------- the console's answer (pins)
     always_comb begin
@@ -1027,7 +1062,7 @@ module orfx_core (
 //------------------------------------------------------------------------------------- the MCU's view (debug core
 // registers 80-95, edlink memrd 0x1830000 + 0xA0): what the console's reads cannot show when they are what fails
     reg [15:0] n_go, n_show, n_picrd, n_swr, n_srd, n_prd, n_lines;
-    reg [11:0] n_mcu;                       // the MCU's accesses of the cart's memory while the core is on (saturates):
+    reg [11:0] n_mcu;   // (bits 3-0 shown)                       // the MCU's accesses of the cart's memory while the core is on (saturates):
                                             // any is a fault - it takes the memory from the console and the core
                                             // (DraculaX CD32X docs/177-178: what froze v14-v25)
     reg        pic_d, mcu_d;
@@ -1036,7 +1071,7 @@ module orfx_core (
         mcu_d <= mcu_mem;
         if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; n_mcu <= 12'd0; end
         else begin
-            if (on_r & mcu_mem & !mcu_d & n_mcu != 12'hFFF) n_mcu <= n_mcu + 12'd1;
+            if (on_r & mcu_mem & !mcu_d & n_mcu != 12'h00F) n_mcu <= n_mcu + 12'd1;
             if (go_req) n_go <= n_go + 16'd1;
             if (show_p) n_show <= n_show + 16'd1;
             if (s_ff[0] & !pic_d) n_picrd <= n_picrd + 16'd1;
@@ -1047,10 +1082,12 @@ module orfx_core (
         end
     end
     assign dbg = {
-        {on_r, shown, kstep, n_mcu},                                                    // 15: MCU memory accesses
+        {on_r, shown, kstep, n_mcu[3:0], n_wd, n_heal},                                 // 15: MCU memory accesses (0-15),
+                                                                                        //     watchdog bites, requests asked again
         n_lines,                                                                        // 14
         n_prd,                                                                          // 13: PSRAM words read
-        n_srd,                                                                          // 12: SRAM words read
+        n_wd != 4'd0 ? wd_st : n_srd,                                                   // 12: SRAM words read; after a
+                                                                                        //     watchdog bite its {state, line}
         n_swr,                                                                          // 11: SRAM words written
         n_picrd,                                                                        // 10: console picture reads
         n_show,                                                                         // 9
