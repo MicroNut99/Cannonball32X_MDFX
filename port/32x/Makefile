@@ -38,6 +38,9 @@ endif
 ifdef CB_SFX
 SHCCFLAGS += -DCB_SFX=$(CB_SFX)
 endif
+ifdef CB_SAVE
+SHCCFLAGS += -DCB_SAVE=$(CB_SAVE)
+endif
 ifdef CB_MENU
 SHCCFLAGS += -DCB_MENU=$(CB_MENU)
 endif

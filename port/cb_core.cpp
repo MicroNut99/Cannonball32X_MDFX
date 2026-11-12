@@ -139,8 +139,12 @@ void Config::set_fps(int fps)
     osoundint.init();
 }
 
-void Config::load_scores(bool original_mode) {}     // later: the RAM cart
-void Config::save_scores(bool original_mode) {}
+/* The scores (and the options window's settings): the platform keeps them - the 32X build in the Sega CD's backup RAM
+   (port/32x/main_32x.cpp, CB_SAVE). The PC builds keep nothing. */
+void __attribute__((weak)) cb_load_scores() {}
+void __attribute__((weak)) cb_save_scores() {}
+void Config::load_scores(bool original_mode) { cb_load_scores(); }
+void Config::save_scores(bool original_mode) { cb_save_scores(); }
 
 // ----------------------------------------------------------------------------------- Input
 Input input;

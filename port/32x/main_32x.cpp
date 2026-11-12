@@ -76,6 +76,17 @@
 #ifndef CB_FX
 #define CB_FX 0
 #endif
+/* V12 (12 Nov 2026): CB_SAVE=1 - the 20 high scores and the options window's settings are kept in the Sega CD's own
+   backup RAM, through the stack's commands as they are (56 load, 57 a word out, 58 a word in, 59 save: one file of
+   64 blocks whose name the build sets, CANNONBALL_ - edcd/build_edcd.sh). On with the EverDrive build only: the first
+   build's stack is OpenLara's, whose file those commands would write. */
+#ifndef CB_SAVE
+#define CB_SAVE CB_EDCD
+#endif
+#if CB_SAVE
+#include "engine/ohiscore.hpp"
+#include "frontend/config.hpp"
+#endif
 #if CB_FX
 #include "orfx/orfx_send.hpp"
 #include "../../fpga/orfx/model/orfx.h"
@@ -109,6 +120,7 @@ bool g_ordbg = false;
 #define CB_DIAG_TEXT          0             /* Genesis text off: it covers the 32X screen */
 
 #define SH2_WDT_RTCNT         (*(volatile unsigned char *)0xFFFFFE81)
+#define SH2_WDT_RTCSR_R       (*(volatile unsigned char *)0xFFFFFE80)   /* (read: bit 7 = overflowed, not yet counted) */
 #define SH2_WDT_WTCSR_TCNT    (*(volatile unsigned short *)0xFFFFFE80)
 #define SH2_WDT_VCR           (*(volatile unsigned short *)0xFFFFFEE4)
 
@@ -280,7 +292,12 @@ static char* putStr(char* p, const char* s) { while (*s) *p++ = *s++; return p; 
 static uint32_t now()                       /* watchdog ticks, 178 us each (clock / 4096) */
 {
     uint32_t o1, o2; uint8_t c;
-    do { o1 = mars_pwdt_ovf_count; c = SH2_WDT_RTCNT; o2 = mars_pwdt_ovf_count; } while (o1 != o2);
+    uint8_t ovf;
+    do { o1 = mars_pwdt_ovf_count; c = SH2_WDT_RTCNT; ovf = SH2_WDT_RTCSR_R; o2 = mars_pwdt_ovf_count; } while (o1 != o2);
+    /* V12: the counter wrapped and its interrupt has not counted it yet (the SH2 takes an interrupt an instruction or
+       two late): the time went back 45 ms for that one reading - once in a long while a status row showed
+       "W.FPGA4008634.6" for a second. The overflow flag says so; a small count was read after the wrap. */
+    if ((ovf & 0x80) && c < 0x80) o1++;
     return (o1 << 8) | c;
 }
 static int32_t tenthsMs(uint32_t ticks) { return (int32_t)((ticks * 178 + 50) / 100); }   /* 0.1 ms */
@@ -984,6 +1001,129 @@ static void musicService()                  /* after each tick: one CD command a
 }
 #endif
 
+#if CB_SAVE
+// --------------------------------------------------------------------- V12: the scores and the settings, kept
+/* The file (the Sub-CPU's 4 KB buffer, words): 'OR' 'S1', the payload's words, the payload, its FNV-1a (two words).
+   The payload: 20 scores of 7 words (score, initials 1-2, initial 3, map tiles, time), the settings' word (bits 0-1
+   TIME, 2-3 TRAFFIC, 4 INFINITE, 5 NONE, 6 automatic gear), the attract mode's track.
+   Read once, at the game's start (Outrun::boot -> Config::load_scores): a file that is not ours, or not whole, is
+   left alone and the arcade's table stays. Written when a new score's initials are in and when the options window
+   closes - only if something differs from what was last read or written, so opening the window writes nothing.
+   The Sega CD may refuse (no room for 64 blocks, RAM not formatted): the options window says what happened.
+   CD32X-BootCamp docs/03 (56-59); Dracula X CD32X docs/118 keeps its saves the same way. */
+#define CD_CMD_BRAM_LOAD      56            /* COMM12 = 1: the file is in the buffer */
+#define CD_CMD_BRAM_GET       57            /* COMM2 = word -> COMM8 */
+#define CD_CMD_BRAM_PUT       58            /* COMM2 = word, COMM8 = its value */
+#define CD_CMD_BRAM_SAVE      59            /* COMM12 = 1: written */
+enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY = SV_SCORES * 7 + 2, SV_WORDS = 3 + SV_PAY + 2 };
+enum { SV_NONE, SV_READ, SV_NOFILE, SV_WRITTEN, SV_REFUSED, SV_NOANSWER };
+static int      gSaveState = SV_NONE;       /* what happened last (the options window shows it) */
+static uint16_t gSaveLast[SV_PAY];          /* the payload as last read, written, or as the game started */
+#if CB_MENU && (CB_MUSIC || CB_SFX)
+#define SV_ATTRACT gAttractTrack
+#endif
+
+static uint32_t svHash(const uint16_t* w, int n)       /* FNV-1a over the words' bytes, the high byte first */
+{
+    uint32_t h = 0x811C9DC5u;
+    for (int i = 0; i < n; i++) { h = (h ^ (uint32_t)(w[i] >> 8)) * 0x01000193u; h = (h ^ (uint32_t)(w[i] & 0xFF)) * 0x01000193u; }
+    return h;
+}
+static void svPack(uint16_t* p)
+{
+    for (int i = 0; i < SV_SCORES; i++)
+    {
+        const score_entry* e = &ohiscore.scores[i];
+        *p++ = (uint16_t)(e->score >> 16); *p++ = (uint16_t)e->score;
+        *p++ = (uint16_t)(e->initial1 << 8 | e->initial2); *p++ = (uint16_t)(e->initial3 << 8);
+        *p++ = (uint16_t)(e->maptiles >> 16); *p++ = (uint16_t)e->maptiles;
+        *p++ = e->time;
+    }
+    *p++ = (uint16_t)((config.engine.dip_time & 3) | (config.engine.dip_traffic & 3) << 2 |
+                      (config.engine.freeze_timer ? 0x10 : 0) | (config.engine.disable_traffic ? 0x20 : 0) |
+                      (config.controls.gear == config.controls.GEAR_AUTO ? 0x40 : 0));
+#ifdef SV_ATTRACT
+    *p++ = (uint16_t)SV_ATTRACT;
+#else
+    *p++ = 0;
+#endif
+}
+static void svUnpack(const uint16_t* p)
+{
+    for (int i = 0; i < SV_SCORES; i++)
+    {
+        score_entry* e = &ohiscore.scores[i];
+        e->score = (uint32_t)p[0] << 16 | p[1];
+        e->initial1 = (uint8_t)(p[2] >> 8); e->initial2 = (uint8_t)p[2]; e->initial3 = (uint8_t)(p[3] >> 8);
+        e->maptiles = (uint32_t)p[4] << 16 | p[5];
+        e->time = p[6];
+        p += 7;
+    }
+    const uint16_t o = p[0];
+    config.engine.dip_time = o & 3;
+    config.engine.dip_traffic = (o >> 2) & 3;
+    config.engine.freeze_timer = (o & 0x10) != 0;
+    outrun.freeze_timer = config.engine.freeze_timer;
+    config.engine.disable_traffic = (o & 0x20) != 0;
+    config.controls.gear = (o & 0x40) ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
+#ifdef SV_ATTRACT
+    if (p[1] == 0 || (p[1] >= 2 && p[1] <= 6)) SV_ATTRACT = (int16_t)p[1];
+#endif
+}
+static bool svCmd(uint16_t cmd) { cdCmd(cmd); return MARS_SYS_COMM0 == 0; }
+static void svDone(int state)
+{
+    gSaveState = state;
+    CD_STATE(0x4B70 | state);               /* 4B71 read, 4B72 no file of ours, 4B73 written, 4B74 refused, 4B75 no answer */
+    CD_STATE(0x4B10);
+}
+
+void cb_load_scores()                       /* (the default table is in ohiscore already) */
+{
+    static bool asked = false;
+    if (asked) { svUnpack(gSaveLast); return; }             /* (a second boot of the engine: what is kept) */
+    asked = true;
+    uint16_t w[SV_WORDS];
+    svPack(gSaveLast);                      /* the arcade's table and the first settings: nothing to write yet */
+    CD_COMM12_16 = 0;
+    if (!svCmd(CD_CMD_BRAM_LOAD)) { svDone(SV_NOANSWER); return; }
+    if (CD_COMM12_16 != 1) { svDone(SV_NOFILE); return; }
+    for (int i = 0; i < SV_WORDS; i++)
+    {
+        MARS_SYS_COMM2 = (uint16_t)i;
+        if (!svCmd(CD_CMD_BRAM_GET)) { svDone(SV_NOANSWER); return; }
+        w[i] = MARS_SYS_COMM8;
+    }
+    const uint32_t h = svHash(w + 3, SV_PAY);
+    if (w[0] != 0x4F52 || w[1] != 0x5331 || w[2] != SV_PAY ||
+        w[3 + SV_PAY] != (uint16_t)(h >> 16) || w[4 + SV_PAY] != (uint16_t)h) { svDone(SV_NOFILE); return; }
+    memcpy(gSaveLast, w + 3, sizeof gSaveLast);
+    svUnpack(gSaveLast);
+    svDone(SV_READ);
+}
+
+void cb_save_scores()
+{
+    uint16_t w[SV_WORDS];
+    w[0] = 0x4F52; w[1] = 0x5331; w[2] = SV_PAY;
+    svPack(w + 3);
+    if (!memcmp(w + 3, gSaveLast, sizeof gSaveLast)) return;        /* nothing new */
+    const uint32_t h = svHash(w + 3, SV_PAY);
+    w[3 + SV_PAY] = (uint16_t)(h >> 16); w[4 + SV_PAY] = (uint16_t)h;
+    for (int i = 0; i < SV_WORDS; i++)
+    {
+        MARS_SYS_COMM2 = (uint16_t)i;
+        MARS_SYS_COMM8 = w[i];
+        if (!svCmd(CD_CMD_BRAM_PUT)) { svDone(SV_NOANSWER); return; }
+    }
+    CD_COMM12_16 = 0;
+    if (!svCmd(CD_CMD_BRAM_SAVE)) { svDone(SV_NOANSWER); return; }
+    if (CD_COMM12_16 != 1) { svDone(SV_REFUSED); return; }   /* (asked again at the next change) */
+    memcpy(gSaveLast, w + 3, sizeof gSaveLast);
+    svDone(SV_WRITTEN);
+}
+#endif
+
 #if CB_MENU
 // --------------------------------------------------------------------- M5: the options window (START held)
 /* Metal Slug CD32X's pause menu (FBNeo_MetalSlug m3/m3main.c pause_menu): START held half a second in a race; the
@@ -1058,6 +1198,14 @@ static void optionsMenu()
                 if (sel == MUSIC) menuLine(19, 1, "MUSIC: THE CD TRACK PLAYS AT ONCE");
                 if (sel == ATTRACT) menuLine(19, 1, "ATTRACT: THE TITLE AND DEMO'S MUSIC");
                 if (sel == TIME || sel == TRAFFIC) menuLine(19, 1, "FROM THE NEXT STAGE ON");
+#if CB_SAVE
+                {   /* the scores and these settings in the Sega CD's backup RAM: what happened last */
+                    static const char* const kSave[6] = { "", "SCORES+SETTINGS: READ FROM SEGA CD RAM",
+                        "SCORES+SETTINGS: NONE KEPT YET", "SCORES+SETTINGS: KEPT IN SEGA CD RAM",
+                        "NOT KEPT: THE SEGA CD'S RAM SAID NO", "NOT KEPT: THE SEGA CD DID NOT ANSWER" };
+                    menuLine(20, 1, kSave[gSaveState]);
+                }
+#endif
                 menuLine(22, 4, "UP/DOWN PICK  LEFT/RIGHT CHANGE");
                 menuLine(23, 4, "A/START: DO IT   B: BACK");
                 menuLine(25, 10, "Ported by MicroNut99");
@@ -1111,6 +1259,9 @@ static void optionsMenu()
         if (hit & SEGA_CTRL_B) break;
         if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel == RESUME) break;
     }
+#if CB_SAVE
+    cb_save_scores();                       /* (writes only when a setting changed) */
+#endif
     gStartHeld = -1;                        /* not again until START is let go (no wait for the buttons: B is the
                                                accelerator, held through the window) */
 #if CB_ORDBG

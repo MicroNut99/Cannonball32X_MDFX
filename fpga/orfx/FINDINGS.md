@@ -436,6 +436,48 @@ contents (the file, the load); the core's number changing = the core's reads of 
 `P` always the same page, or pages wrong right after heavy drawing = look at the SRAM channel (console reads
 going before the core's writes).
 
+## V12: the scores and the settings kept (12 Nov)
+
+`Config::save_scores` was empty: every power-on began with the arcade's table. **Where they go: the Sega CD's own
+backup RAM, through the stack's commands as they are** (56 load, 57 a word out, 58 a word in, 59 save; BootCamp
+docs/03) - no change to the stack, the launcher or the core. The file is `CANNONBALL_` (the name
+`edcd/build_edcd.sh` already set in its copy of `game_files.h`), 64 blocks: half of the console's 8 KB, the
+stack's fixed size. Dracula X CD32X keeps its saves the same way (its docs/118).
+
+Why not the EverDrive's battery RAM (bank 31): it needs the launcher built with a save entry, the listener's
+bank-31 route, a command the stack does not have (`sdcard/`'s 74 / 75, or the ports' 61 / 62) and both SH2s parked
+off the cart for every write (BootCamp docs/12, ledger section 16) - a change to the stack's copy, which is the
+owner's to ask for. And the shared cart's 16 save pieces all have owners (ledger section 5). No new command
+number or save piece is taken; the ledger's row for 56 / 59 (section 3) lists each game's file name, and
+`CANNONBALL_` belongs there once the console has kept a score.
+
+- **The record** (147 words of the Sub-CPU's buffer): `OR` `S1`, the payload's length, the 20 scores (score,
+  initials, map tiles, time), the options window's settings (TIME, TRAFFIC, the gear, the attract mode's track),
+  the payload's FNV-1a. A file that is not ours, or not whole, is left alone and the arcade's table stays.
+- **Read once**, at the engine's start (`Outrun::boot` -> `Config::load_scores` -> `cb_load_scores`, main_32x.cpp
+  `CB_SAVE`). **Written** when a new score's initials are in and when the options window closes - only if something
+  differs from what was last read or written, so no file is made by looking at the window.
+- **The options window says what happened** (the row under the settings): `READ FROM SEGA CD RAM`, `NONE KEPT YET`,
+  `KEPT IN SEGA CD RAM`, `NOT KEPT: THE SEGA CD'S RAM SAID NO` (no room for 64 blocks, or the RAM not formatted:
+  the Sega CD's own screen shows and clears it), `NOT KEPT: THE SEGA CD DID NOT ANSWER`. Codes `4B71`-`4B75`.
+- On with the EverDrive build only (`CB_SAVE` = `CB_EDCD`): the first build's stack is OpenLara's byte for byte,
+  and its 56 / 59 would write OpenLara's file.
+
+**Checked in ares** (the console's timing, the model as kit 13): a setting changed in the window - `KEPT`; the
+next power-on with that backup RAM - the setting back, `READ`; the file as written holds the arcade's 20 scores
+(5,000,000 `YU.` ... 1,000,000), read out of ares' backup RAM image; the same file with the first score made
+9,876,540 `CLD` (and its sum made right) - `1. 9876540 CLD` on the attract mode's BEST OUTRUNNERS; with one bit
+wrong - the arcade's table. 30 FPS and `K` through all of it; with `tile=300` beside it, the pages found as before.
+**Not checked: a score entered by playing** (the table's last place is 1,000,000) - it is the same write as the
+window's. **Not on the console.** SuperTux's backup RAM saves never worked on the owner's console (BootCamp
+docs/03) and nobody found out why: the window's row is there to say which case it is.
+
+**Found on the way: the status rows' clock could go back 45 ms.** One screenshot in a few hundred showed
+`W.FPGA4008634.6`. `now()` reads the watchdog's count and the interrupt's overflow counter; when the count wrapped
+an instruction or two before the read, the interrupt had not counted it yet and that reading was 256 ticks early:
+one wait came out negative. `now()` now reads the timer's overflow flag with the count. Numbers only - nothing in
+the game uses that clock - but a wrong number on the instrument is a wrong finding waiting to be made.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -519,4 +561,8 @@ SH2s draw.
 3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
 4. The status lines off unless asked for (Z shows them), once the speed is settled.
 5. Kit 13 (SUM) built by the owner and run with the V11 disc: the lower status row must end in `K`.
-6. High scores: `Config::save_scores` is empty; the EverDrive's battery RAM is bank 31 (the BootCamp's edsave kits).
+6. The V12 disc's saves on the console: change a setting in the options window (START held in a race), close it,
+   open it again - the row under the settings must read `KEPT IN SEGA CD RAM`; power off and on - `READ FROM SEGA
+   CD RAM` and the setting as left. `SAID NO` = the Sega CD's RAM has no room for 64 blocks or is not formatted
+   (its own screen: the RAM's free blocks). If the Sega CD's RAM cannot be used at all, the next place is the
+   EverDrive's bank 31 - a change to the stack's copy and the launcher, for the owner to ask for.

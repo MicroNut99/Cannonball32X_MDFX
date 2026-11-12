@@ -19,5 +19,7 @@ enum
 bool cb_init(const uint8_t* pack);      // pack = OUTRUN.PAK in memory (the RAM cart)
 void cb_tick(uint16_t pad);             // one 30 fps frame of game logic; pad = SEGA_CTRL_* bits
 void cb_sound_command(uint8_t cmd);     // the game asked for a sound (weak default: remember it)
+void cb_load_scores();                  // the game's start: the kept scores over the default table (weak: nothing)
+void cb_save_scores();                  // a new score was entered (weak: nothing)
 extern uint8_t cb_last_sound;
 extern const uint16_t* cb_road_runs;    // PACK_ROADRUNS in the pack

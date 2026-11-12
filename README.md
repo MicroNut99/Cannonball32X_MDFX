@@ -10,8 +10,10 @@ from the RAM cart, the Sega CD loads data and plays the music.
 
 **Status (12 Nov 2026): the game with CD music, the arcade's effects and the options window (M4, M5); on the Mega
 EverDrive PRO the cart's FPGA draws the picture ([fpga/orfx](fpga/orfx/README.md): on the console since run 10 -
-[what was found](fpga/orfx/FINDINGS.md)). Not there yet: 30 FPS in the race on the console, high scores kept
-(`Config::save_scores` is empty).**
+[what was found](fpga/orfx/FINDINGS.md)); from V12 the high scores and the options window's settings are kept in
+the Sega CD's backup RAM (the file `CANNONBALL_`, 64 blocks; the window says whether it worked). Not there yet on
+the console: 30 FPS in the race; the kit 12 / 13 cores and the V10-V12 discs are checked in simulation and ares
+only.**
 
 M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode drives itself at
 30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
@@ -89,7 +91,7 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
 | M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer (done: first version) | what it looks like, frames per second |
 | M3 | Drawing split over both SH2s (done: first version) | speed |
 | M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects (done on the EverDrive build) | – |
-| M5 | Pad, menus (done: the options window, music in the attract mode), high scores saved in the cart (not yet) | a playable disc |
+| M5 | Pad, menus (done: the options window, music in the attract mode), high scores and settings kept (V12: the Sega CD's backup RAM, not the cart - the shared cart's save pieces all have owners) | a playable disc |
 | M6 | The EverDrive PRO's FPGA draws the picture (`fpga/orfx`; done: run 10 on the console) | 30 FPS |
 
 ### What was found so far (trial compile with the SH2 compiler)
