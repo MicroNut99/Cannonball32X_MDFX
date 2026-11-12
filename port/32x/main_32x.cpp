@@ -450,14 +450,22 @@ static void overlay(int row, const char* s)                /* one line of 8x8 te
 #define FX_CART(a)    (0x22000000u + (uint32_t)(a))                 /* the cart, cache-through */
 #define FX_STATUS(n)  (*(volatile uint16_t*)FX_CART(ORFX_STATUS + 2 * (n)))
 static bool     g_fx = false;
-static uint32_t gFxSeq;                     /* A18-A17 of the command window: 0-3, word to word, from the key */
+static uint32_t gFxToggle;                  /* A17 of the command window: alternates word to word, 1 first */
+static uint16_t gFxKey;                     /* the scramble: k += ORFX_KEY_STEP before each word, the word ^ k */
 static uint32_t gFxWords;
 static uint16_t gFxPal[256];                /* the shown picture's slot colours (the slave reads them) */
 
-FAST static void fx_put(uint16_t w)         /* one word of the stream: a read of the command window */
+FAST static void fx_put(uint32_t w)         /* one word of the stream: a read of the command window (or SYNC) */
 {
-    (void)*(volatile uint16_t*)(FX_CART(ORFX_CMD_BASE) + (gFxSeq << 17) + ((uint32_t)w << 1));
-    gFxSeq = (gFxSeq + 1) & 3;
+    if (w & ORFX_SYNC_WORD)
+    {
+        (void)*(volatile uint16_t*)FX_CART(ORFX_SYNC);
+        gFxToggle = 0; gFxKey = 0;
+        return;
+    }
+    gFxToggle ^= 0x20000;
+    gFxKey = (uint16_t)(gFxKey + ORFX_KEY_STEP);
+    (void)*(volatile uint16_t*)(FX_CART(ORFX_CMD_BASE) + gFxToggle + ((uint32_t)(uint16_t)(w ^ gFxKey) << 1));
     gFxWords++;
 }
 
@@ -467,6 +475,25 @@ static bool fx_idle(int32_t timeoutFrames)  /* the core done drawing (and loadin
     while (FX_STATUS(2) & 3)
         if (gFrameIndex - t0 > timeoutFrames) return false;
     return true;
+}
+
+static bool fx_state(OrfxState* s)          /* after a unit: the core idle, then its status words 2, 3, 7 */
+{
+    if (!fx_idle(120)) return false;
+    s->status = FX_STATUS(2);
+    s->frames = FX_STATUS(3);
+    s->checks = FX_STATUS(7);
+    return true;
+}
+
+static void fx_show(int32_t b)              /* SHOW b (first after a SYNC), until the status says so */
+{
+    for (int i = 0; i < 4; i++)
+    {
+        fx_put(ORFX_SYNC_WORD);
+        fx_put((uint16_t)(ORFX_OP_SHOW | b));
+        if (((FX_STATUS(2) >> 4) & 1) == (uint16_t)b) return;
+    }
 }
 
 #if CB_ORDBG
@@ -484,10 +511,12 @@ static bool fxInit()                        /* the key; is the core there? then 
 {
     static const uint16_t key[3] = { 0x0F, 0x58, 0xE1 };
     for (int i = 0; i < 3; i++) (void)*(volatile uint16_t*)FX_CART(ORFX_KEY0 + 2 * key[i]);
-    gFxSeq = 0;
+    gFxToggle = 0; gFxKey = 0;
     if (FX_STATUS(0) != 0x4F52 || FX_STATUS(1) != 0x4658) return false;     /* 'OR' 'FX' */
+    fx_put(ORFX_SYNC_WORD);
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
+    orfx_bind(fx_put, fx_state);
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
 }
@@ -940,6 +969,7 @@ int main()
 #if CB_FX
     int32_t fxBuf = 0, fxDrawn = -1;                /* the buffer the next GO draws into; the last one drawn */
     bool fxShown = false;                           /* the slave copied a picture into the back buffer */
+    bool fxSent = false;                            /* a frame was sent (orfx_frame_done says if it was drawn) */
     uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
     int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
 #endif
@@ -1024,6 +1054,8 @@ int main()
             uint32_t t2 = now();
             for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}   /* the slave's copy is done */
             uint32_t t3 = now();
+            int done = ok && fxSent ? orfx_frame_done() : 1;   /* the frame sent last time: drawn? */
+            if (done < 0) ok = false;
             if (!ok || MARS_SYS_COMM4 != 0)
             {
                 CD_STATE((uint16_t)(ok ? 0x4B6D : 0x4B6E));   /* 4B6E: the core stopped; 4B6D: the slave did */
@@ -1036,6 +1068,8 @@ int main()
                 continue;
             }
             fxWaitSum += t2 - t1; fxCopySum += t3 - t2;
+            if (done == 0) { fxBuf = fxDrawn; fxDrawn = -1; }  /* its unit arrived wrong: not drawn, nothing written;
+                                                              that buffer again, nothing new to show */
             if (fxShown)                    /* the copied picture: the status lines on it, then show it */
             {
                 if (showStatus)
@@ -1062,15 +1096,27 @@ int main()
                 ordbg_frame();
 #endif
             }
+            fxShown = false;
             if (fxDrawn >= 0)               /* the picture just drawn: the console reads it; the slave copies it */
             {
-                fx_put((uint16_t)(ORFX_OP_SHOW | fxDrawn));
+                fx_show(fxDrawn);
                 MARS_SYS_COMM4 = MARS_CMD_FXCOPY;
                 fxShown = true;
             }
             uint32_t t4 = now();
             gFxWords = 0;
-            orfx_send_frame(fx_put, fxBuf); /* this frame's video state, then GO: the core draws it now */
+            if (!orfx_send_frame(fxBuf))    /* this frame's video state in checked units, then GO: the core draws */
+            {
+                CD_STATE(0x4B6C);           /* 4B6C: a unit wrong 32 times - the bus loses too many words */
+#if CB_ORDBG
+                if (g_ordbg) fx_post_state();
+#endif
+                for (int32_t n = 0; n < 4000000 && MARS_SYS_COMM4 != 0; n++) {}
+                g_fx = false;
+                CacheClear();
+                continue;
+            }
+            fxSent = true;
             fxDrawn = fxBuf; fxBuf ^= 1;
             fxSendSum += now() - t4; fxWordsSum += gFxWords;
             drawSum += now() - t1; drawN++;
@@ -1097,8 +1143,10 @@ int main()
                     ordbg_val(ORDBG_V_PR + 2, (uint16_t)fxCopyShow);
                     ordbg_val(ORDBG_V_PR + 3, (uint16_t)fxWordsShow);
                     ordbg_val(ORDBG_V_PR + 4, FX_STATUS(11));         /* the core: words read twice */
-                    ordbg_val(ORDBG_V_PR + 5, FX_STATUS(12));         /* gaps in the count */
+                    ordbg_val(ORDBG_V_PR + 5, FX_STATUS(12));         /* units wrong (words lost: sent again) */
                     ordbg_val(ORDBG_V_PR + 6, FX_STATUS(4));          /* its last frame's time, 20 us units */
+                    ordbg_val(ORDBG_V_WAIT, (uint16_t)orfx_n_retry);  /* units sent again (in all) */
+                    ordbg_val(ORDBG_V_BANDS, (uint16_t)orfx_n_skipped);   /* frames not drawn (in all) */
                     ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0)));
                     ordbg_val(ORDBG_V_PAD, pad);
                     ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);

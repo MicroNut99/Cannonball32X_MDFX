@@ -40,12 +40,35 @@ static void swap32(uint8_t* pack, int s)
     }
 }
 
-static void put(uint16_t w)
+/* faults on the bus (FX_FAULT=gap=N,pair=N,dup=N): a word in N (at random) lost / two words lost (the A17 then looks right:
+   only the CHECK's count can catch it) / read twice */
+static uint32_t f_gap, f_pair, f_dup, n_cmd, n_lost;
+static int tog;
+static uint16_t key;
+static void put(uint32_t w)              /* the stream file: 32-bit big-endian entries (0x10000: SYNC) */
 {
     nwords++;
-    if (stream_file) { uint8_t b[2] = { (uint8_t)(w >> 8), (uint8_t)w }; fwrite(b, 1, 2, stream_file); }
-    if ((w & 0xf000) == ORFX_OP_GO && !fx.data_left && fx.sel_m >= -1) { orfx_draw(&fx, w & 1, got); fx.frames--; }
-    orfx_word(&fx, w);
+    if (stream_file) { uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w }; fwrite(b, 1, 4, stream_file); }
+    if (w & ORFX_SYNC_WORD) { tog = 0; key = 0; orfx_sync(&fx); return; }
+    tog ^= 1;
+    key = (uint16_t)(key + ORFX_KEY_STEP);
+    w = (w ^ key) & 0xffff;
+    n_cmd++;
+    static int skip = 0;
+    if (skip) { skip--; n_lost++; return; }
+    static uint32_t rnd = 12345;            /* (random, 1 in N on average) */
+    auto one_in = [](uint32_t n) { rnd = rnd * 1103515245u + 12345u; return n && (rnd >> 8) % n == 0; };
+    if (one_in(f_gap)) { n_lost++; return; }
+    if (one_in(f_pair)) { skip = 1; n_lost++; return; }
+    orfx_cmd(&fx, tog, (uint16_t)w);
+    if (one_in(f_dup)) orfx_cmd(&fx, tog, (uint16_t)w);
+}
+static bool state(OrfxState* s)          /* the core's status words 2, 3, 7 (the model is idle at once) */
+{
+    s->status = (uint16_t)((fx.bad ? 0x200 : 0) | (fx.gap ? 0x400 : 0) | fx.shown << 4 | 4);
+    s->frames = (uint16_t)fx.frames;
+    s->checks = fx.n_chk;
+    return true;
 }
 
 static void reference()
@@ -113,7 +136,17 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; i < l; i += 2) { uint8_t t = pack[o + i]; pack[o + i] = pack[o + i + 1]; pack[o + i + 1] = t; }
     }
     if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
+    if (const char* e = getenv("FX_FAULT"))
+        for (const char* p = e; p && *p; p = strchr(p, ','), p = p ? p + 1 : 0)
+        {
+            uint32_t v = (uint32_t)atoi(strchr(p, '=') ? strchr(p, '=') + 1 : "0");
+            if (!strncmp(p, "gap", 3)) f_gap = v; else if (!strncmp(p, "pair", 4)) f_pair = v; else if (!strncmp(p, "dup", 3)) f_dup = v;
+        }
+    fx.line13 = got;
+    orfx_bind(put, state);
     orfx_mark_all();
+    uint32_t skipped = 0;
+    bool sent = false;
 
     uint32_t worst_cyc = 0, sum_cyc = 0, worst_words = 0, sum_words = 0, bad_frames = 0, worst_slots = 0, ovf = 0;
     int worst_cyc_frame = 0, worst_words_frame = 0;
@@ -128,8 +161,12 @@ int main(int argc, char** argv)
         cb_tick(pad);
 
         nwords = 0;
-        orfx_send_frame(put, i & 1);
+        if (sent && orfx_frame_done() < 0) { printf("frame %d: the core lost\n", i); return 3; }
+        int fr0 = fx.frames;
+        if (!orfx_send_frame(i & 1)) { printf("frame %d: the core could not be brought in step\n", i); return 3; }
+        sent = true;
         reference();
+        if (fx.frames == fr0) { skipped++; continue; }   /* not drawn (a word lost): the next frame again */
         int diffs = 0, first = -1;
         for (int p = 0; p < ORFX_W * ORFX_H; p++)
             if ((ref[p] & 0x1fff) != got[p]) { if (first < 0) first = p; diffs++; }
@@ -166,6 +203,9 @@ int main(int argc, char** argv)
            sum_cyc / 50000.0 / frames, worst_cyc / 50000.0, worst_cyc_frame);
     printf("words sent a frame: average %u, worst %u (frame %d, not the first)\n", sum_words / frames, worst_words, worst_words_frame);
     printf("palette slots: worst %u of 253, colours without a slot %u\n", worst_slots, ovf);
+    printf("bus: %u words lost (gap=%u pair=%u dup=%u), %u read twice; units failed %u, frames not drawn %u; "
+           "units %u, sent again %u\n", n_lost, f_gap, f_pair, f_dup, fx.n_dup, fx.n_bad, skipped,
+           orfx_n_units, orfx_n_retry);
     if (stream_file) fclose(stream_file);
     return bad_frames ? 2 : 0;
 }

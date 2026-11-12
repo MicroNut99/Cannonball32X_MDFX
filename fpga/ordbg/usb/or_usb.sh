@@ -11,7 +11,7 @@
 # Power-cycle the console between runs; give each run its own name.
 cd "$(dirname "$0")"
 SECS="${1:-120}"; RUN="${2:-run1}"
-ROM=EDCD_OR_CD32X_EDCD14_V5.32X; CORE=mega-pro.rbf; SDDIR=OR_CD32X
+ROM=EDCD_OR_CD32X_EDCD14_V6.32X; CORE=mega-pro.rbf; SDDIR=OR_CD32X
 LOG="or_${RUN}_log.txt"; POLL="or_${RUN}_poll.txt"
 : > "$LOG"
 say() { echo "$@" | tee -a "$LOG"; }
@@ -53,9 +53,10 @@ while [ "$(date +%s)" -lt "$END" ]; do
 done
 
 rm -f .or_poll.bin -   # (edlink's memrd --file - made a file named "-" in V1 of this script)
-say "dump the core (4 KB at 0x1830000) and the start of the cart (64 KB) ..."
+say "dump the core's status page (4 KB at 0x1830000) ..."
+# (never the cart's memory, 0x0000000-0x17FFFFF: a USB read of it takes the memory from the console and the core -
+#  DraculaX CD32X docs/177-178. The status page is not memory.)
 E memrd --addr 0x1830000 --len 0x1000 --file "or_${RUN}_core.bin" > /dev/null
-E memrd --addr 0x0000000 --len 0x10000 --file "or_${RUN}_cart0.bin" > /dev/null
 python3 or_dump.py "or_${RUN}_core.bin" | tee "or_${RUN}_report.txt"
 zip -q -j "or_${RUN}_out.zip" "$LOG" "$LOG.edlink" "$POLL" "or_${RUN}_report.txt" "or_${RUN}_core.bin" \
   && say "Done. Send Claude or_${RUN}_out.zip" || say "Done. Zip the or_${RUN}_* files and send them to Claude"

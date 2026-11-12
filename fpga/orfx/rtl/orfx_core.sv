@@ -6,14 +6,17 @@
 // next line) and go into the SRAM as the picture.
 //
 //  - The console (the SH2s) talks to it by reads (README-FPGA-FINDINGS rules): the key (three reads at
-//    0x3D3E00 + 2k), the command window 0x300000-0x37FFFF (a read sends A16-A1 as a word; A18-A17 count 0-3 from
-//    word to word: a word read twice is dropped, a gap counted; taken once its address was steady 80 ns - the
-//    console's address bus passes through other addresses for 40 ns now and then), the picture 0x3C0000 (the SRAM, given to the console from the pins), the
+//    0x3D3E00 + 2k), the command window 0x380000-0x3BFFFF (a read sends A16-A1 as a scrambled word; A17
+//    alternates from word to word: a word read twice is dropped, a lost one seen as a gap; taken once its address
+//    was steady 80 ns - the console's address bus passes through other addresses for 40 ns now and then), units
+//    (SYNC 0x3D3C00, words, CHECK sum + count: their writes wait in pend until a right CHECK - a unit out of step
+//    writes nothing - and the game reads the verdict back and resends; GO only straight after a right CHECK),
+//    the picture 0x3C0000 (the SRAM, given to the console from the pins), the
 //    slots' colours 0x3D2000 (block RAM addressed by the pins), the status 0x3D3000 (a multiplexer). Off until
 //    the key, and after a console reset: every output is then map_ssf's.
 //  - Its memories: the SRAM (map_ssf never uses it): the two pictures (words 0x00000, 0x10000) and the tile RAM
 //    (0x20000); the second PSRAM (banks 16+, which the game never maps): the graphics, read only; block RAM: the
-//    text, sprite and road RAM, the colours, the line buffers, the slot tables, the command queue.
+//    text, sprite and road RAM, the colours, the line buffers, the slot tables, the command queue, pend.
 //  - The console always wins a memory: it gets it from the pins at once; an engine access it overlapped (seen
 //    through two flip-flops, ORed with the pins) is done again.
 //  - Every block RAM's read address is combinational from the current state: its word is there in the next state.
@@ -74,6 +77,8 @@ module orfx_core (
     output     [15:0] st_frames,
     output     [15:0] st_time,          // the last frame's time, 20 us units
     output            st_busy,
+    input             mcu_mem,          // the MCU (USB) has the cart's memory now (krikzz pi_map ce_rom0/1, ce_sram):
+                                        // its address and OE replace the console's and the core's (mem_ctrl dma_req)
     output    [255:0] dbg               // 16 words for the debug core (the MCU reads them over USB): see the end
 );
 
@@ -123,7 +128,7 @@ module orfx_core (
 //------------------------------------------------------------------------------------- the console's answer (pins)
     reg        shown;                                           // the picture buffer the console reads
     reg [15:0] status, frames, time20, slots_last, ovf_last;
-    wire in_cmd  = addr[21:19] == 3'b110;                      // 0x300000-0x37FFFF
+    wire in_cmd  = addr[21:18] == 4'hE;                        // 0x380000-0x3BFFFF (not window 6: FINDINGS)
     wire in_hi   = addr[21:17] == 5'h1E;                       // 0x3C0000-0x3DFFFF
     wire cyc_rd  = !ce_lo_n & !oe_n;
     assign area_rd  = on_r & (in_cmd | in_hi) & cyc_rd;
@@ -143,26 +148,37 @@ module orfx_core (
     wire con_s = s_ff[1] | s_ff[0] | pic_rd;
 
 //------------------------------------------------------------------------------------- the command queue
-    wire        cmd_rd = rd_go4 & on_r & a2[21:19] == 3'b110;
-    reg   [1:0] q_seq;                                          // the count the next word carries
-    reg  [15:0] n_dup, n_gap, n_taken;
-    wire        seq_dup = a2[18:17] == q_seq - 2'd1;
+    // A word: a read at 0x380000 + T*0x20000 + 2*a. T (A17) alternates word to word, 1 first after the key or a
+    // SYNC; a = the word ^ k, k += 0x9E37 before each word (0 after the key or a SYNC), so equal words never give
+    // equal addresses. The same T as the last word taken: the same a is the read seen twice (dropped); another a
+    // means a word was lost before it (queued with the gap flag: the executor ignores all to the next SYNC).
+    wire        cmd_rd = rd_go4 & on_r & a2[21:18] == 4'hE;
+    reg         q_tog;                                          // A17 of the last word taken
+    reg  [15:0] q_last, q_key;                                  // its address (A16-A1); the scramble
+    reg  [15:0] n_dup, n_bad, n_taken;
+    wire        seq_same = a2[17] == q_tog;
+    wire        seq_dup = seq_same & a2[16:1] == q_last;
     wire        cmd_go = cmd_rd & !seq_dup;                     // (a word read twice: dropped)
+    wire [15:0] key_nx = q_key + 16'h9E37;
+    wire        sync_rd = rd_go4 & on_r & a2[21:9] == 13'h1E9E;  // 0x3D3C00-0x3D3DFF: SYNC, in the queue in order
     reg  [10:0] q_wr, q_rd;
     wire [10:0] q_n = q_wr - q_rd;
     reg         q_lost;
-    wire [15:0] qq;
-    orfx_ram #(.AW(10), .DW(16)) cq (.clk(clk), .we(cmd_go & q_n != 11'd1024), .wa(q_wr[9:0]), .wd(a2[16:1]),
-                                     .ra(q_rd[9:0]), .rq(qq));
+    wire [17:0] qq;                                             // {gap, SYNC, the word}
+    orfx_ram #(.AW(10), .DW(18)) cq (.clk(clk), .we((cmd_go | sync_rd) & q_n != 11'd1024), .wa(q_wr[9:0]),
+                                     .wd({cmd_go & seq_same, sync_rd, a2[16:1] ^ key_nx}), .ra(q_rd[9:0]), .rq(qq));
     always @(posedge clk)
-        if (rst) begin q_wr <= 11'd0; q_lost <= 1'b0; q_seq <= 2'd0; n_dup <= 16'd0; n_gap <= 16'd0; n_taken <= 16'd0; end
+        if (rst) begin q_wr <= 11'd0; q_lost <= 1'b0; q_tog <= 1'b0; q_last <= 16'd0; q_key <= 16'd0; n_dup <= 16'd0; n_taken <= 16'd0; end
         else begin
-            if (key_rd & kstep == 2'd2 & kk == 8'hE1) q_seq <= 2'd0;   // the key: the count from 0
+            if (key_rd & kstep == 2'd2 & kk == 8'hE1) begin q_tog <= 1'b0; q_key <= 16'd0; end   // the key
+            else if (sync_rd) begin
+                q_tog <= 1'b0; q_key <= 16'd0;
+                if (q_n != 11'd1024) q_wr <= q_wr + 11'd1; else q_lost <= 1'b1;
+            end
             else if (cmd_rd) begin
                 if (seq_dup) n_dup <= n_dup + 16'd1;
                 else begin
-                    if (a2[18:17] != q_seq) n_gap <= n_gap + 16'd1;
-                    q_seq <= a2[18:17] + 2'd1;
+                    q_tog <= a2[17]; q_last <= a2[16:1]; q_key <= key_nx;
                     n_taken <= n_taken + 16'd1;
                     if (q_n != 11'd1024) q_wr <= q_wr + 11'd1;
                     else q_lost <= 1'b1;
@@ -294,7 +310,10 @@ module orfx_core (
     orfx_ram #(.AW(9),  .DW(15)) mcp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra({shown, addr[8:1]}), .rq(cpal_q));
 
 //------------------------------------------------------------------------------------- the commands
-    localparam E_IDLE = 2'd0, E_WORD = 2'd1, E_RUN = 2'd2;
+    // A unit: SYNC, words, CHECK (sum, count of the SELECT/DATA words and their words), [GO]. The writes wait in
+    // pend (256) and go to the memories only after a right CHECK in a unit that has not failed (a gap, a wrong
+    // CHECK, a refused GO, too many writes): a unit out of step never writes anything.
+    localparam E_IDLE = 2'd0, E_WORD = 2'd1, E_RUN = 2'd2, E_COMMIT = 2'd3;
     reg  [1:0] e_st;
     reg  [2:0] sel_m;
     reg        sel_pend;
@@ -302,48 +321,110 @@ module orfx_core (
     reg [11:0] data_left;
     reg        go_req, go_buf, rendering;
     reg [15:0] e_w;
+    reg        e_sync, e_gap, go_ok;
+    reg        unit_bad, gap_seen, poison, fresh, chk_sok, show_p;
+    reg  [1:0] chk_ph;                                          // CHECK: 2 its sum next, 1 its count next
+    reg [15:0] e_sum, e_cnt, n_chk;
+    reg  [8:0] p_n;                                             // writes waiting
+    reg  [7:0] c_i;                                             // the commit: the entry
+    reg        c_ph;
+    wire       e_cmdpos = data_left == 12'd0 & !sel_pend;
+    wire       e_op1 = e_w[15:12] == 4'h1, e_op2 = e_w[15:12] == 4'h2;
+    wire       e_summed = !e_sync & !e_gap & !poison & chk_ph == 2'd0 & (!e_cmdpos | e_op1 | e_op2);
+    wire       e_data = !e_sync & !e_gap & !poison & chk_ph == 2'd0 & data_left != 12'd0;
+    wire       p_we = e_st == E_RUN & e_data & p_n != 9'd256;
+    wire [34:0] pd_q;
+    orfx_ram #(.AW(8), .DW(35)) pend (.clk(clk), .we(p_we), .wa(p_n[7:0]), .wd({sel_m, sel_a, e_w}),
+                                      .ra(c_i), .rq(pd_q));
+    wire [2:0]  c_m = pd_q[34:32];
+    wire [15:0] c_a = pd_q[31:16], c_d = pd_q[15:0];
     always @(posedge clk) begin
         m_we <= 1'b0;
         e_push <= 1'b0;
         go_req <= 1'b0;
+        show_p <= 1'b0;
         if (rst) begin
             e_st <= E_IDLE; q_rd <= 11'd0; data_left <= 12'd0; sel_pend <= 1'b0; sel_m <= 3'd7; shown <= 1'b0;
+            chk_ph <= 2'd0; chk_sok <= 1'b0; e_sum <= 16'd0; e_cnt <= 16'd0; n_bad <= 16'd0; n_chk <= 16'd0;
+            go_ok <= 1'b0; e_sync <= 1'b0; e_gap <= 1'b0; unit_bad <= 1'b0; gap_seen <= 1'b0; poison <= 1'b0;
+            fresh <= 1'b0; p_n <= 9'd0; c_i <= 8'd0; c_ph <= 1'b0;
             reg_xclamp <= 16'd192; reg_flags <= 16'd0; reg_roadctl <= 16'd0; reg_bank0 <= 16'd0; reg_bank1 <= 16'd0;
         end else case (e_st)
             E_IDLE: if (q_n != 11'd0 & !rendering & !go_req) begin q_rd <= q_rd + 11'd1; e_st <= E_WORD; end
-            E_WORD: begin e_w <= qq; e_st <= E_RUN; end
+            E_WORD: begin e_w <= qq[15:0]; e_sync <= qq[16]; e_gap <= qq[17]; e_st <= E_RUN; end
             E_RUN: begin
                 e_st <= E_IDLE;
-                if (data_left != 12'd0) begin
-                    if (sel_m == 3'd0) begin                                    // tile RAM: the SRAM
-                        if (wq_full | e_push) e_st <= E_RUN;                    // (wait for room)
-                        else begin
-                            e_push <= 1'b1; e_wa <= {3'b100, sel_a[14:0]}; e_wd <= e_w;
-                            sel_a <= sel_a + 16'd1; data_left <= data_left - 12'd1;
-                        end
+                if (!e_sync) fresh <= 1'b0;
+                if (e_summed) begin e_sum <= e_sum + e_w; e_cnt <= e_cnt + 16'd1; go_ok <= 1'b0; end
+                if (e_sync) begin                               // SYNC: a new unit
+                    data_left <= 12'd0; sel_pend <= 1'b0; chk_ph <= 2'd0; e_sum <= 16'd0; e_cnt <= 16'd0;
+                    go_ok <= 1'b0; unit_bad <= 1'b0; gap_seen <= 1'b0; poison <= 1'b0; fresh <= 1'b1; p_n <= 9'd0;
+                end
+                else if (e_gap) begin                           // a word lost: nothing more of this unit
+                    poison <= 1'b1; gap_seen <= 1'b1;
+                    if (!unit_bad) n_bad <= n_bad + 16'd1;
+                    unit_bad <= 1'b1; go_ok <= 1'b0; p_n <= 9'd0;
+                end
+                else if (poison) ;
+                else if (chk_ph == 2'd2) begin chk_sok <= e_w == e_sum; chk_ph <= 2'd1; end
+                else if (chk_ph == 2'd1) begin
+                    chk_ph <= 2'd0; n_chk <= n_chk + 16'd1; e_sum <= 16'd0; e_cnt <= 16'd0;
+                    if (chk_sok & e_w == e_cnt & !unit_bad) begin
+                        go_ok <= 1'b1;
+                        if (p_n != 9'd0) begin e_st <= E_COMMIT; c_i <= 8'd0; c_ph <= 1'b0; end
                     end else begin
-                        if (sel_m == 3'd5)
-                            case (sel_a[2:0])
-                                3'd0: reg_roadctl <= e_w;
-                                3'd1: reg_bank0 <= e_w;
-                                3'd2: reg_bank1 <= e_w;
-                                3'd3: reg_flags <= e_w;
-                                3'd4: reg_xclamp <= e_w;
-                                default: ;
-                            endcase
-                        else begin m_we <= 1'b1; m_m <= sel_m; m_a <= sel_a; m_d <= e_w; end
-                        sel_a <= sel_a + 16'd1; data_left <= data_left - 12'd1;
+                        if (!unit_bad) n_bad <= n_bad + 16'd1;
+                        unit_bad <= 1'b1; go_ok <= 1'b0; p_n <= 9'd0;
                     end
-                end else if (sel_pend) begin sel_a <= e_w; sel_pend <= 1'b0; end
+                end
+                else if (data_left != 12'd0) begin              // a write: into pend
+                    if (p_n == 9'd256) begin                    // (more than a unit holds: out of step)
+                        poison <= 1'b1;
+                        if (!unit_bad) n_bad <= n_bad + 16'd1;
+                        unit_bad <= 1'b1; go_ok <= 1'b0; p_n <= 9'd0;
+                    end else begin
+                        p_n <= p_n + 9'd1; sel_a <= sel_a + 16'd1; data_left <= data_left - 12'd1;
+                    end
+                end
+                else if (sel_pend) begin sel_a <= e_w; sel_pend <= 1'b0; end
                 else case (e_w[15:12])
                     4'h1: begin sel_m <= e_w[2:0]; sel_pend <= 1'b1; end
                     4'h2: data_left <= e_w[11:0];
-                    4'h3: begin go_req <= 1'b1; go_buf <= e_w[0]; end
-                    4'h4: shown <= e_w[0];
+                    4'h3: begin                                 // only straight after a right CHECK
+                        if (go_ok) begin go_req <= 1'b1; go_buf <= e_w[0]; end
+                        else begin
+                            if (!unit_bad) n_bad <= n_bad + 16'd1;
+                            unit_bad <= 1'b1; p_n <= 9'd0;
+                        end
+                        go_ok <= 1'b0;
+                    end
+                    4'h6: chk_ph <= 2'd2;
+                    4'h4: if (fresh) begin shown <= e_w[0]; show_p <= 1'b1; end   // (first after a SYNC only)
                     default: ;                      // LOAD (the graphics are in the PSRAM already), NOP
                 endcase
             end
-            default: e_st <= E_IDLE;
+            E_COMMIT: begin                                     // the unit's writes, entry c_i (read last clock)
+                if (!c_ph) c_ph <= 1'b1;
+                else begin
+                    if (c_m == 3'd0 & (wq_full | e_push)) ;     // tile RAM: the SRAM (wait for room)
+                    else begin
+                        if (c_m == 3'd0) begin e_push <= 1'b1; e_wa <= {3'b100, c_a[14:0]}; e_wd <= c_d; end
+                        else if (c_m == 3'd5)
+                            case (c_a[2:0])
+                                3'd0: reg_roadctl <= c_d;
+                                3'd1: reg_bank0 <= c_d;
+                                3'd2: reg_bank1 <= c_d;
+                                3'd3: reg_flags <= c_d;
+                                3'd4: reg_xclamp <= c_d;
+                                default: ;
+                            endcase
+                        else if (c_m != 3'd6 & c_m != 3'd7) begin m_we <= 1'b1; m_m <= c_m; m_a <= c_a; m_d <= c_d; end
+                        c_ph <= 1'b0;
+                        if ({1'b0, c_i} + 9'd1 == p_n) begin e_st <= E_IDLE; p_n <= 9'd0; end
+                        else c_i <= c_i + 8'd1;
+                    end
+                end
+            end
         endcase
     end
 
@@ -627,7 +708,7 @@ module orfx_core (
     end
 
     assign st_busy = rendering | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {7'd0, q_lost, 3'd0, shown, 1'b0, 1'b1, 1'b0, st_busy};
+    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 3'd0, shown, 1'b0, 1'b1, 1'b0, st_busy};
     assign st_frames = frames;
     assign st_time = time20;
 
@@ -929,15 +1010,15 @@ module orfx_core (
                 3'd4: q = time20;
                 3'd5: q = slots_last;
                 3'd6: q = ovf_last;
-                default: q = 16'h0002;
+                default: q = n_chk;                                        // 7: CHECKs done
             endcase
         else if (in_hi & addr[16:4] == 13'h1301)                           // 0x3D3010-0x3D301F: the state
             case (addr[3:1])
                 3'd0: q = {1'b0, r_st, y};
-                3'd1: q = {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req, sel_pend, 1'b0};
+                3'd1: q = {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req};
                 3'd2: q = {5'd0, q_n};
                 3'd3: q = n_dup;
-                3'd4: q = n_gap;
+                3'd4: q = n_bad;
                 3'd5: q = n_taken;
                 3'd6: q = {1'b0, sel_m, data_left};
                 default: q = {10'd0, wq_n};
@@ -946,13 +1027,18 @@ module orfx_core (
 //------------------------------------------------------------------------------------- the MCU's view (debug core
 // registers 80-95, edlink memrd 0x1830000 + 0xA0): what the console's reads cannot show when they are what fails
     reg [15:0] n_go, n_show, n_picrd, n_swr, n_srd, n_prd, n_lines;
-    reg        pic_d;
+    reg [11:0] n_mcu;                       // the MCU's accesses of the cart's memory while the core is on (saturates):
+                                            // any is a fault - it takes the memory from the console and the core
+                                            // (DraculaX CD32X docs/177-178: what froze v14-v25)
+    reg        pic_d, mcu_d;
     always @(posedge clk) begin
         pic_d <= s_ff[0];
-        if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; end
+        mcu_d <= mcu_mem;
+        if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; n_mcu <= 12'd0; end
         else begin
+            if (on_r & mcu_mem & !mcu_d & n_mcu != 12'hFFF) n_mcu <= n_mcu + 12'd1;
             if (go_req) n_go <= n_go + 16'd1;
-            if (e_st == E_RUN & data_left == 12'd0 & !sel_pend & e_w[15:12] == 4'h4) n_show <= n_show + 16'd1;
+            if (show_p) n_show <= n_show + 16'd1;
             if (s_ff[0] & !pic_d) n_picrd <= n_picrd + 16'd1;
             if (sc_busy & sc_wr & sc_cnt == 3'd4 & !(sc_hit | con_s)) n_swr <= n_swr + 16'd1;
             if (sr_vld) n_srd <= n_srd + 16'd1;
@@ -961,7 +1047,7 @@ module orfx_core (
         end
     end
     assign dbg = {
-        {on_r, shown, kstep, 4'd0, o_next[7:0]},                                        // 15
+        {on_r, shown, kstep, n_mcu},                                                    // 15: MCU memory accesses
         n_lines,                                                                        // 14
         n_prd,                                                                          // 13: PSRAM words read
         n_srd,                                                                          // 12: SRAM words read
@@ -970,9 +1056,9 @@ module orfx_core (
         n_show,                                                                         // 9
         n_go,                                                                           // 8
         {5'd0, q_n},                                                                    // 7
-        {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req, sel_pend, 1'b0}, // 6
+        {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req},                // 6 (16 bits)
         {1'b0, r_st, y},                                                                // 5
-        n_gap,                                                                          // 4
+        n_bad,                                                                          // 4: units wrong
         n_dup,                                                                          // 3
         n_taken,                                                                        // 2
         frames,                                                                         // 1

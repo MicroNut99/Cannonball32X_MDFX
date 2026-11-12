@@ -15,6 +15,20 @@ void orfx_mark_all();
 struct OrfxStats { uint32_t words, tile, text, pal, spr, road; };
 extern OrfxStats orfx_stats;                       /* the last frame */
 
-/* the frame's stream, word by word, ending with GO into picture buffer `buf` */
-void orfx_send_frame(void (*put)(uint16_t), int buf);
+/* the core's status words 2, 3, 7, read once it is idle (no words queued, not drawing) */
+struct OrfxState { uint16_t status, frames, checks; };
+
+/* how to send a word (a read of the command window, or SYNC for ORFX_SYNC_WORD) and read the core's state (false:
+   the core is gone); after the key and LOAD */
+void orfx_bind(void (*put)(uint32_t), bool (*state)(OrfxState*));
+
+/* the frame: the memories that changed, in units of at most ORFX_PEND words - each SYNC, words, CHECK (sum, count),
+   its verdict read back at once and the unit sent again until right (the core writes a unit only after its right
+   CHECK: a unit out of step writes nothing); then the frame's own unit, SYNC, the registers, CHECK, GO into picture
+   buffer `buf`. false: a unit wrong 32 times (the SH2s draw) */
+bool orfx_send_frame(int buf);
+/* once the core is idle after a frame: 1 drawn; 0 not drawn (its unit arrived wrong: the next frame comes anyway);
+   -1 the core is lost */
+int  orfx_frame_done();
+extern uint32_t orfx_n_units, orfx_n_retry, orfx_n_skipped;   /* (for the reports) */
 #endif

@@ -19,9 +19,10 @@ print('st %04X %s up %7.1fs  frames %6d last %6.1fms since %5dms  stalls %d  pos
     '  STALL' if st & 4 else ''))
 fx = [r(80 + i) for i in range(16)]
 if fx[15] & 0x8000:                   # the renderer is on: its own counters (registers 80-95)
-    print('    FPGA: frames %d  words %d (twice %d, gaps %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '
-          'SRAM wr %d rd %d  PSRAM rd %d  console pic reads %d  flags %04X  slots %d' % (
+    print('    FPGA: frames %d  words %d (twice %d, units wrong %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '
+          'SRAM wr %d rd %d  PSRAM rd %d  console pic reads %d  flags %04X%s' % (
           fx[1], fx[2], fx[3], fx[4], fx[8], fx[9], fx[14], fx[5] >> 8, fx[5] & 255, fx[7], fx[11], fx[12], fx[13],
-          fx[10], fx[6], fx[15] & 255))
+          fx[10], fx[6], '' if not fx[15] & 0xFFF else
+          '  !! MCU MEMORY ACCESSES %d: USB took the cart memory while the core ran (a fault)' % (fx[15] & 0xFFF)))
 else:
     print('    FPGA: renderer off (%04X)' % fx[15])

@@ -11,7 +11,7 @@ VALUES = ['FPS', 'LOGIC 0.1ms', 'DRAW 0.1ms', 'PR', 'BG', 'TL', 'RD', 'SP', 'TX'
 # with the FPGA renderer (FLAGS bit 2): PR = the stream's time, BG = the wait for the core, TL = the wait for the
 # slave's copy (0.1 ms), RD = the words sent a frame
 VALUES_FX = ['FPS', 'LOGIC 0.1ms', 'FRAME 0.1ms', 'SEND 0.1ms', 'WAIT FPGA 0.1ms', 'WAIT COPY 0.1ms', 'WORDS',
-             'READ TWICE', 'GAPS', 'CORE 20us', 'WAIT', 'BANDS', 'FLAGS', 'COLOURS', 'PAD', 'STATE']
+             'READ TWICE', 'UNITS WRONG', 'CORE 20us', 'UNITS AGAIN', 'NOT DRAWN', 'FLAGS', 'COLOURS', 'PAD', 'STATE']
 CODES = {0x4B00: 'main() reached', 0x4B01: 'constructors done, the pack next', 0x4B02: 'the pack in the cart',
          0x4B03: 'engine initialised', 0x4B10: 'the game loop running', 0x4B21: 'the pack from the SD card, CRC right',
          0x4B2A: 'no ORPK mark: not a packed launcher (the pack from the CD)', 0x4B2B: 'the mark is bad',
@@ -21,6 +21,7 @@ CODES = {0x4B00: 'main() reached', 0x4B01: 'constructors done, the pack next', 0
          0x4BF0: 'the renderer stopped: its status, frames, state words 8-15 follow',
          0x4B60: 'the FPGA renderer draws (fpga/orfx)', 0x4B6F: 'no renderer core: the SH2s draw',
          0x4B6E: 'the renderer stopped answering: the SH2s draw', 0x4B6D: 'the slave stopped copying',
+         0x4B6C: 'a unit arrived wrong 32 times (the bus loses words): the SH2s draw',
          0x4B50: 'the options window open (START held)', 0x4B51: 'the options window closed'}
 SOUNDS = {0x00: 'FM_RESET (music off)', 0x80: 'RESET', 0x81: 'MUSIC Passing Breeze', 0x82: 'MUSIC Splash Wave',
           0x84: 'COIN_IN', 0x85: 'MUSIC Magical Sound Shower', 0x86: 'YM_CHECKPOINT', 0x8A: 'INIT_SLIP', 0x8B: 'STOP_SLIP',
@@ -59,11 +60,14 @@ def main():
     fx = [r(80 + i) for i in range(16)]
     print('the renderer core (fpga/orfx, registers 80-95): %s' % ('ON' if fx[15] & 0x8000 else 'off (%04X)' % fx[15]))
     if fx[15] & 0x8000:
-        print('  status %04X  frames drawn %d  words taken %d (read twice %d, gaps %d)  GO %d  SHOW %d  lines out %d'
+        print('  status %04X  frames drawn %d  words taken %d (read twice %d, units wrong %d)  GO %d  SHOW %d  lines out %d'
               % (fx[0], fx[1], fx[2], fx[3], fx[4], fx[8], fx[9], fx[14]))
         print('  renderer state %d at line %d  flags %04X  queue %d  SRAM written %d read %d  PSRAM read %d  '
-              'console picture reads %d  shown %d  slots next %d' % (fx[5] >> 8, fx[5] & 255, fx[6], fx[7], fx[11],
-              fx[12], fx[13], fx[10], (fx[15] >> 14) & 1, fx[15] & 255))
+              'console picture reads %d  shown %d' % (fx[5] >> 8, fx[5] & 255, fx[6], fx[7], fx[11],
+              fx[12], fx[13], fx[10], (fx[15] >> 14) & 1))
+        print('  MCU (USB) accesses of the cart memory while the core ran: %d%s' % (fx[15] & 0xFFF,
+              '  << A FAULT: each takes the memory from the console and the core (DraculaX CD32X docs/177-178)'
+              if fx[15] & 0xFFF else ' (none: right)'))
         print('  (counters are 16-bit and wrap; flags: e_st o_st sf_ph p_busy sc_busy sc_pend wq_full rendering d_busy o_busy go_req sel_pend)')
     names = VALUES_FX if r(64 + 12) & 4 else VALUES
     print('values: ' + '  '.join('%s=%d' % (names[i], r(64 + i)) for i in range(16)))

@@ -79,22 +79,31 @@ static uint16_t con_read(uint32_t a, bool hold)
 }
 static void con_idle(int n) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; for (int i = 0; i < n; i++) tick(); }
 
-static uint32_t seq = 0;
-static void put(uint16_t w)
+static uint32_t tog = 0;
+static uint16_t key = 0;
+static int dropped = 0;
+static void sync_rd() { con_read(ORFX_SYNC, true); tog = 0; key = 0; }
+static void put(uint16_t w)                     /* a word: A17 alternating, scrambled (orfx.h) */
 {
-    con_read(ORFX_CMD_BASE + (seq << 17) + ((uint32_t)w << 1), true);
+    tog ^= 1;
+    key = (uint16_t)(key + ORFX_KEY_STEP);
+    uint32_t a = ORFX_CMD_BASE + (tog << 17) + ((uint32_t)(uint16_t)(w ^ key) << 1);
+    if (getenv("DROP") && rnd() % 3000 == 0) { dropped++; return; }   /* a word lost on the bus */
+    if (getenv("DROP2") && rnd() % 6000 == 0) { dropped += 2; tog ^= 1; key = (uint16_t)(key + ORFX_KEY_STEP); return; }
+    con_read(a, true);
     if (getenv("DUPS") && rnd() % 50 == 0) {    /* the console reads a word twice (another read between) */
         con_read(ORFX_PIC_BASE + 2 * (rnd() % 1000), true);
-        con_read(ORFX_CMD_BASE + (seq << 17) + ((uint32_t)w << 1), true);
+        con_read(a, true);
     }
     if (getenv("GLITCH") && rnd() % 40 == 0) {  /* the address bus passes through another address for 40 ns */
-        top->addr = ORFX_CMD_BASE + (((seq + 1) & 3) << 17) + (rnd() & 0x1fffe);
+        top->addr = ORFX_CMD_BASE + ((tog ^ 1) << 17) + (rnd() & 0x1fffe);
         tick(); tick();
     }
-    seq = (seq + 1) & 3;
 }
 
 static uint16_t status() { return con_read(ORFX_STATUS + 4, false); }
+static uint16_t frames_() { return con_read(ORFX_STATUS + 6, false); }
+static uint16_t checks() { return con_read(ORFX_STATUS + 14, false); }
 
 static std::vector<uint8_t> load(const std::string& f)
 {
@@ -129,7 +138,7 @@ int main(int argc, char** argv)
     top->banks = 0x0398A418ull | 0;     // banks 0-7: (computed below)
     uint64_t b = 0; for (int i = 0; i < 8; i++) b |= (uint64_t)i << (5 * i);
     top->banks = b;
-    top->ce_lo_n = 1; top->oe_n = 1; top->we_lo_n = 1; top->we_hi_n = 1; top->addr = 0;
+    top->ce_lo_n = 1; top->oe_n = 1; top->we_lo_n = 1; top->we_hi_n = 1; top->addr = 0; top->mcu_mem = 0;
     top->rst = 1; for (int i = 0; i < 10; i++) tick(); top->rst = 0; tick();
 
     // off: the picture area is not answered
@@ -141,36 +150,48 @@ int main(int argc, char** argv)
     }
 
     size_t pos = 0;
-    int frame = 0, bad = 0;
+    int frame = 0, bad = 0, retries = 0;
     uint64_t worst = 0, sum = 0;
     int shown = 0;
-    while (pos + 1 < stream.size() && frame < maxf) {
-        // one frame's words, to its GO
-        int m_dl = 0;
-        for (;;) {
-            uint16_t w = (uint16_t)(stream[pos] << 8 | stream[pos + 1]); pos += 2;
-            bool cmd = !m.data_left && m.sel_m >= -1;
-            put(w);
-            orfx_word(&m, w);
-            if (cmd && (w & 0xf000) == ORFX_OP_GO) break;
-            (void)m_dl;
-            if (pos + 1 >= stream.size()) break;
-        }
-        con_idle(4);
-        int buf = frame & 1;
-        // the core draws; the console reads the shown picture now and then (the slave's copy)
-        uint64_t t0 = clocks;
-        int guard = 0;
-        while (status() & 1) {
-        if (getenv("PROFILE")) prof();
-            for (int k = 0; k < 40; k++) {
-                if (getenv("NOCON") == 0 && rnd() % 3 == 0) con_read(ORFX_PIC_BASE + (rnd() % 35840) * 2, rnd() & 1);
-                else con_idle(1 + rnd() % 20);
+    auto entry = [&](size_t at) {
+        return (uint32_t)stream[at] << 24 | (uint32_t)stream[at + 1] << 16 | stream[at + 2] << 8 | stream[at + 3];
+    };
+    uint16_t chk0 = checks(), fr0 = frames_();
+    while (pos + 3 < stream.size() && frame < maxf) {
+        // a unit: SYNC, its words (to the next SYNC); sent until the core says it arrived whole (as the game does)
+        if (!(entry(pos) & ORFX_SYNC_WORD)) { printf("FAIL: the stream does not start a unit at %zu\n", pos / 4); return 1; }
+        pos += 4;
+        std::vector<uint16_t> u;
+        while (pos + 3 < stream.size() && !(entry(pos) & ORFX_SYNC_WORD)) { u.push_back((uint16_t)entry(pos)); pos += 4; }
+        bool go = !u.empty() && (u.back() & 0xf000) == ORFX_OP_GO;
+        uint64_t dt = 0;
+        for (int tries = 0; ; tries++) {
+            if (tries == 50) { printf("FAIL: a unit wrong 50 times (frame %d)\n", frame); return 1; }
+            sync_rd();
+            for (uint16_t w : u) put(w);
+            con_idle(4);
+            uint64_t t0 = clocks;
+            int guard = 0;
+            while (status() & 1) {              // (the core draws; the console reads the shown picture now and then)
+                if (getenv("PROFILE")) prof();
+                for (int k = 0; k < 40; k++) {
+                    if (go && getenv("NOCON") == 0 && rnd() % 3 == 0) con_read(ORFX_PIC_BASE + (rnd() % 35840) * 2, rnd() & 1);
+                    else con_idle(1 + rnd() % 20);
+                }
+                con_idle(2);
+                if (++guard > 200000) { printf("FAIL: frame %d never finished\n", frame); return 1; }
             }
-            con_idle(2);
-            if (++guard > 200000) { printf("FAIL: frame %d never finished\n", frame); return 1; }
+            dt = clocks - t0;
+            uint16_t st = status(), c = checks(), f = frames_();
+            bool ok = !(st & 0x200) && c == (uint16_t)(chk0 + 1) && (!go || f == (uint16_t)(fr0 + 1));
+            chk0 = c; fr0 = f;
+            if (ok) break;
+            retries++;
         }
-        uint64_t dt = clocks - t0;
+        orfx_sync(&m);                          // the model: the unit, in step
+        for (uint16_t w : u) orfx_word(&m, w);
+        if (!go) continue;
+        int buf = u.back() & 1;
         sum += dt; if (dt > worst) worst = dt;
         // the picture, from the SRAM model
         uint32_t base = buf ? 0x10000 : 0;
@@ -184,7 +205,8 @@ int main(int argc, char** argv)
         bool full = frame < 2 || frame % 25 == 0;
         int cdiffs = 0;
         if (full) {
-            put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); shown = buf;
+            for (int k = 0; k < 8 && ((status() >> 4) & 1) != buf; k++) { sync_rd(); put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); }
+            orfx_sync(&m); orfx_word(&m, (uint16_t)(ORFX_OP_SHOW | buf)); shown = buf;
             for (int i = 0; i < ORFX_W * ORFX_H; i += 2) {
                 uint16_t w = con_read(ORFX_PIC_BASE + i, (i & 15) != 14);
                 if ((w >> 8) != m.pic[buf][i] || (w & 0xff) != m.pic[buf][i + 1]) cdiffs++;
@@ -197,6 +219,7 @@ int main(int argc, char** argv)
             if (full && c != m.slotpal[buf][s] && s <= m.slots[buf]) pdiffs++;
         }
         uint16_t nslots = con_read(ORFX_STATUS + 10, false);
+        if (getenv("SLOTS")) printf("frame %d slots core %u model %d ovf %u/%d next-in-core %u  bad: core %u model %d\n", frame, nslots, m.slots[buf], con_read(ORFX_STATUS + 12, false), m.overflow[buf], top->rootp->orfx_core__DOT__o_next, con_read(ORFX_STATUS + 24, false), m.n_bad);
         if (diffs || cdiffs || pdiffs || (full && nslots != m.slots[buf])) {
             bad++;
             if (bad < 8) printf("frame %4d: %d pixels differ in the SRAM (first %d: %02x, the model %02x), %d through the "
@@ -216,8 +239,8 @@ int main(int argc, char** argv)
         uint64_t tot = 0; for (int i = 0; i < 64; i++) tot += st_hist[i];
         for (int i = 0; i < 64; i++) if (st_hist[i]) printf("  state %2d: %5.1f %%  (%.2f ms a frame)\n", i, 100.0 * st_hist[i] / tot, st_hist[i] / 50000.0 / frame);
     }
-    printf("the core: %u words taken, %u read twice (dropped), %u gaps\n", con_read(ORFX_STATUS + 26, false),
-           con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false));
+    printf("the core: %u words taken, %u read twice (dropped), %u units wrong (%d words dropped on purpose), %d units sent again\n",
+           con_read(ORFX_STATUS + 26, false), con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false), dropped, retries);
     printf("%s\n", bad ? "FAIL" : "PASS");
     delete top;
     return bad ? 2 : 0;

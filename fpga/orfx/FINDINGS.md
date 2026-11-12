@@ -86,6 +86,68 @@ The log of what was found while making OutRun CD32X's FPGA renderer, newest last
 - Lesson for any core: **give the MCU a view of the core's internals from the start**. A protocol that only the
   console can query is blind exactly when the console's reads are what fails.
 
+- **Run 7 (kit 7, 11 Nov):** the boot stalled before the game: the 68000 sat in its vblank loop (cart reads only at
+  0x2AE-0x2B2), waiting for the CD. Not the core: a power-off and a new start got past it (run 8). Noted because a
+  stall there looks like a core fault from the poll alone.
+- **Run 8 (kit 7, 11 Nov): the console's reads of cart window 6 (0x300000-0x37FFFF) never reach the cart.** The debug
+  core counted 0 accesses of window 6 in the whole run while the game sent its stream there (V5's command window):
+  the core never got a command, so it never drew (runs 5-6's black screen). Window 7 (0x380000-0x3FFFFF) works.
+  The game itself ran at **30 FPS** with the copy path and pacing: logic 18.9 ms a tick, the stream 10.5 ms a frame;
+  the picture was garbage (dark blue, white dots) because the core had drawn nothing into it.
+- **Run 8 also showed a packing bug in the debug words**: the flags word was 18 bits wide, so every word above it in
+  the 256-bit `dbg` bus was shifted. Each word is now exactly 16 bits; count the widths of a concatenation that feeds
+  fixed slots.
+
+## V6: the command stream made safe against the console's bus (11 Nov 2026)
+
+What a lost or doubled word did in V4-V5: the decoder went out of step, data was taken as commands, garbage reached
+the memories (and a garbage sprite can draw for seconds). V6 makes every loss detectable and harmless:
+
+1. **Back in window 7, with A17 as a toggle**: a word is a read at 0x380000 + T*0x20000 + 2*a, T alternating, 1
+   first after the key or a SYNC.
+2. **Scrambled**: a = w ^ k, k += 0x9E37 before each word (0 after the key or a SYNC). Without it a lost word followed
+   by an equal one (runs of zeros in tile RAM) looked like a read seen twice and went unseen: the PC bench lost the
+   whole first frame that way. With it, same T and same address = the read seen twice (dropped); same T and another
+   address = a word lost (**a gap**).
+3. **Units**: SYNC (a read of 0x3D3C00), words, CHECK (0x6000, then the sum, then the count of the SELECT/DATA words
+   and their words). A gap makes the core ignore the rest of the unit.
+4. **The writes wait**: a unit's writes (256 at most, one M9K) are made only after its right CHECK. A unit out of step
+   (two words lost together, a lost SYNC) writes nothing. So every failure has one answer: send that unit again.
+5. **GO only straight after a right CHECK**, in a unit that has not failed. SHOW and LOAD only as the first word after
+   a SYNC, so a data word out of step is never taken as one.
+6. **The game reads every unit's verdict back** (status bit 9 = the unit failed, bit 10 = it had a gap, word 7 = the
+   CHECKs done, word 3 = frames drawn) and resends a wrong unit, up to 32 times (then `4B6C`: the SH2s draw). A frame
+   = its changed memories in units of 256 words, then its own unit (registers, CHECK, GO); a wrong frame unit is just
+   not drawn, and the next frame comes (port/orfx/orfx_send.cpp).
+
+Checked:
+- **PC bench** (`FX_FAULT=gap=N,pair=N,dup=N`, random): 1,500 frames, every drawn frame equal to Cannonball's pixels,
+  with a word in 2,000 lost (11 frames not drawn), in 300 lost (47 not drawn), pairs lost 1 in 1,500, 1 in 40 read
+  twice, all three at once. At 1 word in 150 lost a unit is wrong 32 times and the game gives up: that bus would be
+  broken anyway.
+- **Verilator** (the RTL, the same stream unit by unit, the verdict read through the console's pins): lost words,
+  lost pairs, reads seen twice, 40 ns address glitches, sampled at 40/60/80 ns: every picture equal to the model.
+
+## Traps: what catches a fault, in the core, the game, ares and the scripts
+
+| Trap | Where | What it catches | Seen |
+|---|---|---|---|
+| a gap (same A17, another address) | the core (`orfx_core.sv`, the queue writer) | a word lost on the bus: the unit is dropped, status bit 10 | V6 benches |
+| CHECK sum + count | the core | a unit out of step without a gap (two words lost, a SYNC lost): nothing written | V6 benches |
+| words read twice | the core, status word 11; registers 80-95 word 3 | the same read seen twice: dropped and counted | V5 Verilator 40,692 |
+| units wrong | the core, status word 12; registers word 4; `or_poll.py` "units wrong" | every failed unit | |
+| **MCU memory accesses** | the core, registers 80-95 word 15 bits 11-0; `or_poll.py` "!! MCU MEMORY ACCESSES"; `or_dump.py` | the USB side reading or writing the cart's memory while the core is on: it takes the memory from the console and the core (krikzz mem_ctrl; DraculaX CD32X docs/177-178, what froze its v14-v25) | |
+| the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
+| the core stopped / the slave stopped | the game (`fx_idle` 2 s; the copy wait) | `4B6E` / `4B6D`, then `4BF0` and the core's state words posted; the SH2s draw | run 4 |
+| ordbg window counts and trail | `fpga/ordbg` (registers 0-79), `or_dump.py` | which cart windows the console reaches, the last accesses | run 8: window 6 never |
+| ares `ARES_ORFX_TRAP`, `ARES_ORFX_FAULT` | ares_android board/orfx | see the table in ares' README-CD32X.md ("Error traps and injected faults") | |
+| ares `ARES_EDP_USB` | ares_android everdrive-pro.cpp | injects a USB read of the cart's memory during a run (what the console does; ares has no MCU) | |
+
+**The rule from DraculaX CD32X docs/177-178, kept by `or_usb.sh`:** during a run the USB side reads only the
+status page at 0x1830000. It never reads the cart's memory (0x0000000-0x17FFFFF): such a read takes the PSRAM chip
+from the console and the core, nothing waits and nothing is told. (The kit's last cart read, after the poll, was
+removed.)
+
 ## ares: traps and faults (ares_android, `fpga/orfx/ares-orfx-model.patch`; the board's `orfx/orfx_board.h`)
 
 ares answers every read at once and has no address glitches: **a green ares run is never a console pass**. So the
@@ -94,7 +156,8 @@ model traps what the real core would get wrong, and can inject the console's kin
 ```
 ARES_ORFX_TRAP=log|stop|off        (log: "[orfx trap] CODE frame N t=..: what", a summary at the end;
                                     stop: the first fatal trap ends the run with exit code 77)
-ARES_ORFX_FAULT=dup=N,gap=N,slow=K,hang=F
+ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F
+ARES_EDP_USB=period=P,len=L,at=A,chip=C   (any EverDrive model: a USB read of the cart's memory)
 ```
 
 | trap | fatal | |
@@ -125,8 +188,9 @@ SH2s draw.
 
 ## To do (in order)
 
-1. Run 7 (kit 7: the same V5 disc, the core with registers 80-95): where the picture is lost.
-2. Recovery from a lost word: the game reads the gap count after each frame and, on a gap, marks every memory
-   dirty and resends (the core then needs a resync command that empties its queue).
-3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
-4. Speed: the sprite fetch (14 clocks a word) is the limit; fill the background only on solid lines.
+1. Kit 8 (V6 disc + V6 core): does the core draw on the console now that the stream is in window 7? The poll's
+   "FPGA:" line: frames, units wrong, MCU accesses (must be 0).
+2. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model) - less urgent
+   now that nothing out of step is ever written.
+3. Speed: the stream is 7.5 us a word on the console (10.5 ms a frame); the core draws in 7-19 ms; logic 18.9 ms.
+   30 FPS needs the stream sent while the core draws the previous frame, and the sprite fetch (14 clocks a word).

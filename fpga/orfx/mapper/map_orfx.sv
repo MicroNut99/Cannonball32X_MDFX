@@ -112,6 +112,7 @@ module map_orfx(
         .st_frames(fx_frames),
         .st_time(fx_time),
         .st_busy(fx_busy),
+        .mcu_mem(mai.pi.map.ce_rom0 | mai.pi.map.ce_rom1 | mai.pi.map.ce_sram),   // (USB reads of memory: a fault)
         .dbg(fx_dbg)
     );
 

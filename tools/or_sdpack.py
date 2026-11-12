@@ -11,7 +11,7 @@ this file holds is in the cart before the disc is read (Jumping Flash CD32X's to
     0x07FFE0   the mark the game checks (port/32x/main_32x.cpp, CB_EDCD): "ORPK", the pack's length, its
                CRC-32 and ~CRC-32 (big-endian)
     0x080000   OUTRUN.PAK (as tools/pack_outrun.py made it), where the game reads it (cart slot 4)
-    0x300000   left zero to 0x3FFFFF: the FPGA cores' windows (fpga/orfx: commands 0x300000, the picture
+    0x380000   left zero to 0x3FFFFF: the FPGA cores' windows (fpga/orfx: commands 0x380000, the picture
                0x3C0000; fpga/ordbg: 0x3E0000) - the game never reads data there
     14 MB:     banks 16+ (the second PSRAM, which the game never maps): the FPGA renderer's own copy of the graphics
                (fpga/orfx/model/orfx.h): sprites 0x800000 (1 MB), tiles 0x900000 (256 KB), the road 0x940000 (64 KB,
@@ -25,7 +25,7 @@ import struct, sys, os, zlib
 
 PACK_AT = 0x080000
 MARK_AT = 0x07FFE0
-DBG_WIN = 0x300000                      # the cores' windows start here (fpga/orfx: commands 0x300000)
+DBG_WIN = 0x380000                      # the cores' windows start here (fpga/orfx: commands 0x380000)
 GFX_SPRITES, GFX_TILES, GFX_ROAD = 0x800000, 0x900000, 0x940000
 
 def main():
