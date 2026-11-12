@@ -3,10 +3,10 @@
 //
 // map_ssf runs as always (the .bat copies krikzz's own file in). This module only takes over:
 //   - the console's reads of cart 0x3E0000-0x3EFFFF (the recorder, once its key was read) and of 0x380000-0x3DFFFF
-//     (the renderer, once its key was read: its commands, the picture from the SRAM, its colours and status);
-//   - the SRAM (map_ssf never uses it): the renderer's, but the console's from the pins while it reads the picture;
-//   - the second PSRAM (banks 16-30, which OutRun never maps): the renderer reads its graphics there whenever the
-//     console is not using that chip (from the pins);
+//     (the renderer, once its key was read: its commands, the picture, its colours and status - every answer from
+//     the renderer's one register, orfx_core.sv "the console's answer");
+//   - the SRAM (map_ssf never uses it) and the second PSRAM (banks 16-30, which OutRun never maps): the renderer's
+//     alone while it is on, their pins from its registers (kit 12: nothing asynchronous at a memory's pins);
 //   - the MCU's bytes of the mapper (mout.pi_di; edlink memrd --addr 0x1830000): the recorder's.
 // Off (power-on, the menu's reset, a console reset, until a key) every console output is map_ssf's, and the
 // memories are map_ssf's. The banks and the W bit are shadowed from the same register writes map_ssf takes
@@ -79,8 +79,8 @@ module map_orfx(
     );
 
 //************************************************************************************* the renderer
-    wire        fx_on, fx_rd, fx_pic, fx_rom1, fx_pic_sel, fx_s_wen;
-    wire [22:0] fx_pic_addr, fx_r_addr, fx_s_addr;
+    wire        fx_on, fx_rd;
+    wire [22:0] fx_r_addr, fx_s_addr;
     wire [15:0] fx_q, fx_s_di;
     wire        fx_r_oe, fx_s_oe, fx_s_we_lo, fx_s_we_hi;
     wire [15:0] fx_frames, fx_time;
@@ -96,12 +96,7 @@ module map_orfx(
         .banks(banks),
         .on(fx_on),
         .area_rd(fx_rd),
-        .pic_rd(fx_pic),
-        .pic_addr(fx_pic_addr),
-        .pic_sel(fx_pic_sel),
-        .s_wen(fx_s_wen),
         .q(fx_q),
-        .con_rom1(fx_rom1),
         .r_addr(fx_r_addr),
         .r_oe(fx_r_oe),
         .rom1_do(mai.rom1_do),
@@ -122,37 +117,25 @@ module map_orfx(
     always_comb begin
         mout = mout_ssf;
         mout.pi_di = dbg_pi;                    // the MCU's view (map_ssf leaves it unused)
-        if (fx_on) begin
-            if (!fx_rom1) begin                 // the second PSRAM: the renderer's while the console is off it
-                mout.rom1.addr  = fx_r_addr;
-                mout.rom1.dati  = 16'h0000;
-                mout.rom1.oe    = fx_r_oe;
-                mout.rom1.we_lo = 1'b0;
-                mout.rom1.we_hi = 1'b0;
-            end
-            // (fx_pic_sel and fx_s_wen are registers' outputs: the SRAM's address never changes while WE is on -
-            //  orfx_core.sv, "The SRAM's pins")
-            if (fx_pic_sel) begin               // the console reads the picture: the SRAM at its address
-                mout.sram.addr  = fx_pic_addr;
-                mout.sram.dati  = 16'h0000;
-                mout.sram.oe    = 1'b1;
-                mout.sram.we_lo = 1'b0;
-                mout.sram.we_hi = 1'b0;
-            end else begin                      // the renderer's
-                mout.sram.addr  = fx_s_addr;
-                mout.sram.dati  = fx_s_di;
-                mout.sram.oe    = fx_s_oe;
-                mout.sram.we_lo = fx_s_we_lo & fx_s_wen;
-                mout.sram.we_hi = fx_s_we_hi & fx_s_wen;
-            end
+        if (fx_on) begin                        // the renderer's memories: its registers at their pins, nothing else
+            mout.rom1.addr  = fx_r_addr;
+            mout.rom1.dati  = 16'h0000;
+            mout.rom1.oe    = fx_r_oe;
+            mout.rom1.we_lo = 1'b0;
+            mout.rom1.we_hi = 1'b0;
+            mout.sram.addr  = fx_s_addr;
+            mout.sram.dati  = fx_s_di;
+            mout.sram.oe    = fx_s_oe;
+            mout.sram.we_lo = fx_s_we_lo;
+            mout.sram.we_hi = fx_s_we_hi;
         end
         if (dbg_rd) begin                       // the recorder's window, once on
             mout.map_oe = 1'b1;
             mout.map_do = dbg_q;
         end
-        if (fx_rd) begin                        // the renderer's area, once on
-            mout.map_oe = 1'b1;
-            mout.map_do = fx_pic ? mai.sram_do : fx_q;
+        if (fx_rd) begin                        // the renderer answers: its register (held 80 ns past any address
+            mout.map_oe = 1'b1;                 // change; CE and OE gate it at once)
+            mout.map_do = fx_q;
         end
     end
 

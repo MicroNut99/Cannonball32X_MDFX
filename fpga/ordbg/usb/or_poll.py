@@ -19,9 +19,12 @@ print('st %04X %s up %7.1fs  frames %6d last %6.1fms since %5dms  stalls %d  pos
     '  STALL' if st & 4 else ''))
 v = [r(64 + i) for i in range(16)]
 if v[12] & 4:                         # the game's own figures of the last second (the FPGA draws): 0.1 ms units
+    # (V9: not drawn = value 11's low byte, pictures read wrong its high byte; state = value 15's low byte, reads
+    #  made again its high byte; the pipe bits 4-6 of the flags, the display's mode bit 7 - it was bit 6 until V8)
     print('    game: FPS %d  logic %.1f ms  send %.1f ms  wait FPGA %.1f  wait copy %.1f  words %d  core %.1f ms  '
-          'units again %d  not drawn %d  pipe %d  picture %s %d words  state %d' % (v[0], v[1] / 10.0, v[3] / 10.0, v[4] / 10.0, v[5] / 10.0,
-          v[6], v[9] * 0.02, v[10], v[11], v[12] >> 4 & 3, 'run-length' if v[12] & 0x40 else 'plain', v[13], v[15]))
+          'units again %d  not drawn %d  pipe %d  picture %s %d words  state %d%s' % (v[0], v[1] / 10.0, v[3] / 10.0, v[4] / 10.0, v[5] / 10.0,
+          v[6], v[9] * 0.02, v[10], v[11] & 0xFF, v[12] >> 4 & 7, 'run-length' if v[12] & 0x80 else 'plain', v[13], v[15] & 0xFF,
+          '  !! PICTURES READ WRONG %d  READS MADE AGAIN %d' % (v[11] >> 8, v[15] >> 8) if (v[11] >> 8) or (v[15] >> 8) else ''))
 fx = [r(80 + i) for i in range(16)]
 if fx[15] & 0x8000:                   # the renderer is on: its own counters (registers 80-95)
     print('    FPGA: frames %d  words %d (twice %d, units wrong %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '

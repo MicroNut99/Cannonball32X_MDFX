@@ -11,14 +11,16 @@
 //    was steady 80 ns - the console's address bus passes through other addresses for 40 ns now and then), units
 //    (SYNC 0x3D3C00, words, CHECK sum + count: their writes wait in pend until a right CHECK - a unit out of step
 //    writes nothing - and the game reads the verdict back and resends; GO only straight after a right CHECK),
-//    the picture 0x3C0000 (the SRAM, given to the console from the pins), the
-//    slots' colours 0x3D2000 (block RAM addressed by the pins), the status 0x3D3000 (a multiplexer). Off until
-//    the key, and after a console reset: every output is then map_ssf's.
+//    the picture 0x3C0000 (the SRAM), the slots' colours 0x3D2000, the line table 0x3D2400 (block RAM), the
+//    status 0x3D3000 (a multiplexer). Every answer comes from one register (kit 12, "the console's answer"): it
+//    changes 100 ns or more after the address did, never with it. Off until the key, and after a console reset:
+//    every output is then map_ssf's.
 //  - Its memories: the SRAM (map_ssf never uses it): the two pictures (words 0x00000, 0x10000) and the tile RAM
 //    (0x20000); the second PSRAM (banks 16+, which the game never maps): the graphics, read only; block RAM: the
 //    text, sprite and road RAM, the colours, the line buffers, the slot tables, the command queue, pend.
-//  - The console always wins a memory: it gets it from the pins at once; an engine access it overlapped (seen
-//    through two flip-flops, ORed with the pins) is done again.
+//  - Nothing asynchronous reaches a memory's pins (kit 12): the SRAM and the second PSRAM are the core's alone,
+//    their address, data, OE and WE from registers. A picture word for the console is one more read of the SRAM
+//    channel, the first in line, at the address the synchronised bus showed.
 //  - Every block RAM's read address is combinational from the current state: its word is there in the next state.
 //
 // The clock is the EverDrive's 50 MHz. MIT (as krikzz's mega-ed-pub, which it sits beside). OutRun CD32X, 2026.
@@ -52,16 +54,11 @@ module orfx_core (
     input             we_hi_n,
     input      [39:0] banks,            // {bank7 .. bank0}, 5 bits each (map_ssf's, shadowed)
 
-    // the console's answer (from the pins)
+    // the console's answer
     output            on,
-    output            area_rd,          // the console reads the core's area now: the core answers
-    output            pic_rd,           // ... the picture: the SRAM's data is the answer
-    output     [22:0] pic_addr,
-    output            pic_sel,          // the SRAM's address, data and OE are the console's (pic_addr) - a register:
-                                        // 20-40 ns after pic_rd comes, 80 ns after it goes
-    output            s_wen,            // the core's WE may reach the SRAM (off 20 ns before pic_sel, on 20 ns after)
-    output reg [15:0] q,                // the answer when area_rd and not pic_rd
-    output            con_rom1,         // the console uses the second PSRAM now: it gets it
+    output            area_rd,          // the core answers now: q on the console's data pins (a register, gated by
+                                        // the CE and OE pins only - never by the address)
+    output reg [15:0] q,                // the answer: a register
 
     // the second PSRAM (the graphics; read only)
     output reg [22:0] r_addr,
@@ -128,51 +125,57 @@ module orfx_core (
             else kstep <= (kk == 8'h0F) ? 2'd1 : 2'd0;
         end
 
-//------------------------------------------------------------------------------------- the console's answer (pins)
+//------------------------------------------------------------------------------------- the console's answer
+    // Until kit 11 the answer followed the pins: the picture's word straight from the SRAM at the console's address,
+    // the rest from a multiplexer on the address - 20-30 ns from an address to its data, and the same 20-30 ns from
+    // the address LEAVING to the data being gone.
+    //
+    // What the console showed (run 11, kit 10; the owner's close-up videos read pixel by pixel - FINDINGS "Run 11:
+    // blinking pixels"): single 16-bit words of the picture wrong in the 32X frame buffer for one frame - in a still
+    // scene, in a few fixed places 1,024 words apart (5 of them in the part of the screen filmed), the same word
+    // of each place in one frame, another of five words in another frame, about every second frame; everything else
+    // right. Words, not pixels and not cache lines: something at the cart bus, where the slave SH2's copy and the
+    // master's own cart reads (its program) take turns - both SH2s are on one bus.
+    //
+    // What is taken from that (not measured: the console cannot be probed): at such a turn the address moves on to
+    // the other SH2's read at about the moment the first one's data is taken. A cartridge ROM keeps its old data
+    // tens of ns after an address change; this core's answer did not. The bench has that bus now (tb_orfx.cpp: the
+    // address moves on 40-60 ns before the data is taken; TRAP HOLD): kit 11's core gives another word in 3 reads of
+    // 4, this one in none.
+    //
+    // Now (kit 12) the answer is a register, q:
+    //  - the picture: when the synchronised address has been the same 2 clocks (rd_go) the SRAM channel reads the
+    //    word (first in line; a core read under way is given up and asked again, a core write finishes first) and
+    //    q takes it: 140-200 ns after the address came (the 32X's cart read is 8 clocks of the SH2, 348 ns: its
+    //    hardware manual, 1.12), and it stays until the next word is there;
+    //  - the colours, the line table, the status: q takes the multiplexer's value every clock once the address has
+    //    been the same 4 clocks (so a status bit still shows as it changes);
+    //  - area_rd (the core drives the data pins): on once an address in the area has been the same 4 clocks, off
+    //    only after an address outside it has been the same 4 clocks (or CE/OE went up: the pins gate at once). So
+    //    the data on the pins never changes less than 80 ns after the address did, whatever the address does, and
+    //    an address passing through the area for 40 ns (the console's bus does that) never makes the core drive.
+    // The SRAM is never given to the pins any more: its address, data, OE and WE come from registers (the SRAM
+    // channel) - the core also draws a third faster while the slave copies, the SRAM being its own between the
+    // console's words - and the block RAMs are read at the synchronised address (an M9K's contents can be damaged
+    // by an address that changes at its clock edge).
+    // The game checks what it gets all the same (V9): the picture's sum (the output unit), status words read twice.
     reg        shown;                                           // the picture buffer the console reads
     reg [15:0] status, frames, time20, slots_last, ovf_last;
-    wire in_cmd  = addr[21:18] == 4'hE;                        // 0x380000-0x3BFFFF (not window 6: FINDINGS)
-    wire in_hi   = addr[21:17] == 5'h1E;                       // 0x3C0000-0x3DFFFF
-    wire cyc_rd  = !ce_lo_n & !oe_n;
-    assign area_rd  = on_r & (in_cmd | in_hi) & cyc_rd;
-    assign pic_rd   = on_r & in_hi & cyc_rd & addr[16:0] < 17'h11800;
-    assign pic_addr = {4'd0, 1'b0, shown, addr[16:1], 1'b0};
+    wire       s_cmd  = a2[21:18] == 4'hE;                      // 0x380000-0x3BFFFF (not window 6: FINDINGS)
+    wire       s_hi   = a2[21:17] == 5'h1E;                     // 0x3C0000-0x3DFFFF
+    wire       s_area = on_r & (s_cmd | s_hi);
+    wire       s_pic  = on_r & s_hi & a2[16:0] < 17'h11800;     // the picture: 71,680 bytes
+    wire       pic_go = rd_go & s_pic;                          // a picture word is wanted (a clock)
+    wire       ans_live = rd4 & steady4 & s_area & !s_pic;      // the multiplexer's value is the answer
+    reg        ans_on;
+    always @(posedge clk)
+        if (rst | !on_r | !rd2) ans_on <= 1'b0;
+        else if (rd4 & steady4 & s_area) ans_on <= 1'b1;        // (4 clocks, both ways: an address that passes
+        else if (steady4 & !s_area) ans_on <= 1'b0;             //  through for 40 ns changes nothing)
+    assign area_rd = ans_on & !ce_lo_n & !oe_n;
     wire [14:0] cpal_q;
-    // (the answer's multiplexer: at the end of this file, after everything it shows)
-    wire [4:0] con_bank = banks[5 * addr[21:19] +: 5];
-    assign con_rom1 = !ce_lo_n & (!oe_n | !we_lo_n | !we_hi_n) & con_bank[4] & !(on_r & (in_cmd | in_hi));
-
-    // The SRAM's pins between the console (it reads the picture) and the core (it writes the picture and tile RAM):
-    // until kit 9 the pins followed pic_rd itself - the address, the data and WE all changed at the moment the
-    // console came or went, and with every glitch of pic_rd's decode. A core write caught there has its address
-    // changing while WE is on, and an SRAM writes wherever the address goes: on the console tile RAM filled with
-    // stray tiles and the picture with specks (run 10; the bench's SRAM pin trap counts 77,476 such moments in 12
-    // frames). Now nothing asynchronous reaches the pins: pic_rd is taken into a flip-flop (s0); WE is cut by s0 at
-    // once and the address is given to the console a clock later (pic_sel), kept 4 clocks past pic_rd's end (the
-    // console's address bus strays for 40 ns now and then), and WE comes back a clock after the address did. The
-    // console's first word of a burst is 20-40 ns later for it - a cartridge ROM is far slower than that.
-    reg [1:0] r1_ff;
-    reg       s0, sel_r, sel_d;
-    reg [1:0] s_hold;
-    always @(posedge clk) begin
-        r1_ff <= {r1_ff[0], con_rom1};
-        if (rst) begin s0 <= 1'b0; sel_r <= 1'b0; sel_d <= 1'b0; s_hold <= 2'd0; end
-        else begin
-            s0 <= pic_rd;
-            if (s0) s_hold <= 2'd3; else if (s_hold != 2'd0) s_hold <= s_hold - 2'd1;
-            sel_r <= s0 | s_hold != 2'd0;
-            sel_d <= sel_r;
-        end
-    end
-    assign pic_sel = sel_r;
-    assign s_wen = !(s0 | sel_r | sel_d);
-    // The engine's state machines decide on the synchronised copies only (r1_ff[1]; sel_r, sel_d). Until kit 8 they used
-    // the pin itself as well: an asynchronous signal into several registers of one decision (busy, the valid pulse,
-    // the count) can be taken differently by each - a channel left idle with its answer never given. Run 9 on the
-    // console stopped that way (the sprite fetcher waiting for a word, the PSRAM channel idle). Each access is
-    // watched 2 clocks past its last use of the pins, which is what the two flip-flops need.
-    wire con_r = r1_ff[1];
-    wire con_s = sel_r | sel_d;                                 // (an access that met either is done again)
+    // (the multiplexer q_s and q itself: the SRAM channel takes the picture's word; the rest at the end of this file)
+    reg [15:0] q_s;
 
 //------------------------------------------------------------------------------------- the command queue
     // A word: a read at 0x380000 + T*0x20000 + 2*a. T (A17) alternates word to word, 1 first after the key or a
@@ -215,8 +218,12 @@ module orfx_core (
 
 //------------------------------------------------------------------------------------- the PSRAM channel
     // p_req (a clock, when p_idle): read the word at p_a (a byte address in the second PSRAM).
-    // p_vld (a clock): p_q is it. 5 clocks with the address and OE (100 ns: 70 ns parts), 2 of watching.
-    reg        p_req, p_vld, p_busy, p_hit, p_pend;
+    // p_vld (a clock): p_q is it. 7 clocks with the address and OE, the data taken at the 7th (140 ns: 70 ns parts).
+    // Until kit 11 it was 5 clocks (100 ns), then 2 of watching for the console, which got the chip from the pins.
+    // The second PSRAM is the core's alone while it is on (map_orfx.sv; the game never maps banks 16-30, and ares
+    // traps a read of them: ROM1_READ): nothing asynchronous at its pins, nothing watched, and a read takes the same
+    // 7 clocks as before with 40 ns more for the data (this core's pins are not constrained in the fit).
+    reg        p_req, p_vld, p_busy, p_pend;
     reg [22:0] p_a, p_pa;
     reg [15:0] p_q;
     reg  [2:0] p_cnt;
@@ -225,25 +232,23 @@ module orfx_core (
         p_vld <= 1'b0;
         if (rst) begin p_busy <= 1'b0; p_pend <= 1'b0; r_oe <= 1'b0; end
         else if (!p_busy) begin
-            if (p_req) begin p_busy <= 1'b1; p_cnt <= 3'd0; p_hit <= 1'b0; r_addr <= p_a; r_oe <= 1'b1; end
-            else if (p_pend) begin p_busy <= 1'b1; p_pend <= 1'b0; p_cnt <= 3'd0; p_hit <= 1'b0; r_addr <= p_pa; r_oe <= 1'b1; end
+            if (p_req) begin p_busy <= 1'b1; p_cnt <= 3'd0; r_addr <= p_a; r_oe <= 1'b1; end
+            else if (p_pend) begin p_busy <= 1'b1; p_pend <= 1'b0; p_cnt <= 3'd0; r_addr <= p_pa; r_oe <= 1'b1; end
         end else begin
             if (p_req) begin p_pend <= 1'b1; p_pa <= p_a; end   // (a request while busy is kept, never lost)
             p_cnt <= p_cnt + 3'd1;
-            if (con_r) p_hit <= 1'b1;
-            if (p_cnt == 3'd4) begin p_q <= rom1_do; r_oe <= 1'b0; end
-            if (p_cnt == 3'd6) begin
-                if (p_hit | con_r) begin p_cnt <= 3'd0; p_hit <= 1'b0; r_oe <= 1'b1; end      // again
-                else begin p_busy <= 1'b0; p_vld <= 1'b1; end
-            end
+            if (p_cnt == 3'd6) begin p_q <= rom1_do; r_oe <= 1'b0; p_busy <= 1'b0; p_vld <= 1'b1; end
         end
     end
 
 //------------------------------------------------------------------------------------- the SRAM channel
-    // Reads (sr_req a clock when sr_idle; sr_vld a clock with sr_q) go before writes (a 32-entry queue: one push a
-    // clock when !wq_full, from the commands or the output unit). A read: address and OE 3 clocks, the data at the
-    // 3rd; a write: address and data a clock, WE 2, a clock off; then 2 clocks of watching: an access the console
-    // came into is done again.
+    // The SRAM is the core's alone: every access is this channel's, its pins from these registers.
+    //  - A picture word for the console (pic_go: the synchronised address, the same 2 clocks) goes first: a read
+    //    under way is given up (the core's own is asked again afterwards), a write under way finishes (its WE is off
+    //    60 ns after it began). Address and OE 3 clocks, the data into q at the 3rd.
+    //  - The core's reads (sr_req a clock when sr_idle; sr_vld a clock with sr_q) go before its writes (a 32-entry
+    //    queue: one push a clock when !wq_full, from the commands or the output unit). A read: address and OE 3
+    //    clocks, the data at the 3rd; a write: address and data a clock, WE 2, and the address stays a clock more.
     reg        sr_req, sr_vld;
     reg [17:0] sr_a;
     reg [15:0] sr_q;
@@ -259,45 +264,51 @@ module orfx_core (
     wire       wq_take_ok = wq_wr_d2 != wq_rd & wq_rd_prev == wq_rd;   // written 2 clocks ago; its address read
     wire [33:0] wq_q;
     orfx_ram #(.AW(5), .DW(34)) wqm (.clk(clk), .we(wq_push), .wa(wq_wr[4:0]), .wd(wq_in), .ra(wq_rd[4:0]), .rq(wq_q));
-    reg        sc_busy, sc_wr, sc_hit, sc_pend;
+    reg        sc_busy, sc_wr, sc_con, sc_pend, pr_pend;
     reg  [2:0] sc_cnt;
+    reg [16:0] pr_a;                                            // the console's word: {the buffer shown, A16-A1}
+    wire       pr_now = pic_go | pr_pend;
+    wire [16:0] pr_na = pic_go ? {shown, a2[16:1]} : pr_a;
     wire       sr_idle = !sc_busy & !sr_req & !sc_pend;
     always @(posedge clk) begin
         sr_vld <= 1'b0;
         wq_wr_d1 <= wq_wr; wq_wr_d2 <= wq_wr_d1; wq_rd_prev <= wq_rd;
         if (rst) begin
-            wq_wr <= 6'd0; wq_rd <= 6'd0; sc_busy <= 1'b0; sc_pend <= 1'b0;
-            s_oe <= 1'b0; s_we_lo <= 1'b0; s_we_hi <= 1'b0;
+            wq_wr <= 6'd0; wq_rd <= 6'd0; sc_busy <= 1'b0; sc_pend <= 1'b0; pr_pend <= 1'b0; sc_con <= 1'b0;
+            s_oe <= 1'b0; s_we_lo <= 1'b0; s_we_hi <= 1'b0; q <= 16'h0000;
         end else begin
             if (wq_push) wq_wr <= wq_wr + 6'd1;
             if (sr_req) sc_pend <= 1'b1;
+            if (pic_go) begin pr_pend <= 1'b1; pr_a <= {shown, a2[16:1]}; end
             if (!sc_busy) begin
-                if (sc_pend | sr_req) begin                     // a read first
-                    sc_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_cnt <= 3'd0; sc_hit <= 1'b0;
+                if (pr_now) begin                               // the console's word first
+                    pr_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b1; sc_cnt <= 3'd0;
+                    s_addr <= {5'd0, pr_na, 1'b0}; s_oe <= 1'b1;
+                end else if (sc_pend | sr_req) begin            // then a read of the core's
+                    sc_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b0; sc_cnt <= 3'd0;
                     s_addr <= {4'd0, sr_a, 1'b0}; s_oe <= 1'b1;
                 end else if (wq_take_ok) begin
-                    sc_busy <= 1'b1; sc_wr <= 1'b1; sc_cnt <= 3'd0; sc_hit <= 1'b0;
+                    sc_busy <= 1'b1; sc_wr <= 1'b1; sc_con <= 1'b0; sc_cnt <= 3'd0;
                     s_addr <= {4'd0, wq_q[33:16], 1'b0}; s_di <= wq_q[15:0];
                     wq_rd <= wq_rd + 6'd1;
                 end
             end else begin
                 sc_cnt <= sc_cnt + 3'd1;
-                if (con_s) sc_hit <= 1'b1;
                 if (sc_wr) begin
                     s_we_lo <= sc_cnt == 3'd0 | sc_cnt == 3'd1;
                     s_we_hi <= sc_cnt == 3'd0 | sc_cnt == 3'd1;
-                    if (sc_cnt == 3'd4) begin
-                        if (sc_hit | con_s) begin sc_cnt <= 3'd0; sc_hit <= 1'b0; end          // again
-                        else sc_busy <= 1'b0;
-                    end
-                end else begin
-                    if (sc_cnt == 3'd2) begin sr_q <= sram_do; s_oe <= 1'b0; end
-                    if (sc_cnt == 3'd4) begin
-                        if (sc_hit | con_s) begin sc_cnt <= 3'd0; sc_hit <= 1'b0; s_oe <= 1'b1; end   // again
-                        else begin sc_busy <= 1'b0; sr_vld <= 1'b1; end
-                    end
+                    if (sc_cnt == 3'd2) sc_busy <= 1'b0;        // (WE is off from this clock; the address moves at the next)
+                end else if (pr_now) begin                      // a read under way, and the console wants a word (or
+                    if (!sc_con) sc_pend <= 1'b1;               // another): that one instead; the core's is asked again
+                    pr_pend <= 1'b0; sc_con <= 1'b1; sc_cnt <= 3'd0;
+                    s_addr <= {5'd0, pr_na, 1'b0};
+                end else if (sc_cnt == 3'd2) begin
+                    s_oe <= 1'b0; sc_busy <= 1'b0;
+                    if (sc_con) q <= sram_do;
+                    else begin sr_q <= sram_do; sr_vld <= 1'b1; end
                 end
             end
+            if (ans_live) q <= q_s;                             // (the rest of the area: the multiplexer, every clock)
         end
     end
 
@@ -330,13 +341,13 @@ module orfx_core (
     wire [12:0] lbo_q = lbo_sel ? lb1_q : lb0_q;
 
     // the output unit's tables: colour hash -> slot (this frame), the slots' colours (x 2: the output unit's copy,
-    // and the console's, read from the pins). (No pixel -> slot table: it would not fit; every pixel's colour is
+    // and the console's, read at the synchronised address). (No pixel -> slot table: it would not fit; every pixel's colour is
     // looked up in the hash, which gives the same slot.)
     reg         hash_we;  reg  [8:0] hash_wa; reg [7:0] hash_wd; reg  [8:0] hash_ra; wire [7:0] hash_q;
     reg         sp_we;    reg  [8:0] sp_wa;   reg [14:0] sp_wd;  reg  [8:0] sp_ra;   wire [14:0] sp_q;
     orfx_ram #(.AW(9),  .DW(8))  mhash (.clk(clk), .we(hash_we), .wa(hash_wa), .wd(hash_wd), .ra(hash_ra), .rq(hash_q));
     orfx_ram #(.AW(9),  .DW(15)) msp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra(sp_ra),   .rq(sp_q));
-    orfx_ram #(.AW(9),  .DW(15)) mcp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra({shown, addr[8:1]}), .rq(cpal_q));
+    orfx_ram #(.AW(9),  .DW(15)) mcp   (.clk(clk), .we(sp_we),   .wa(sp_wa),   .wd(sp_wd),   .ra({shown, a2[8:1]}), .rq(cpal_q));
 
 //------------------------------------------------------------------------------------- the commands
     // A unit: SYNC, words, CHECK (sum, count of the SELECT/DATA words and their words), [GO]. The writes wait in
@@ -489,6 +500,10 @@ module orfx_core (
     // slot changes, at 256 pixels and at the line's end): the words one after the other from the buffer's start
     // (o_rp), each line's first word into the line table lt (the console reads it at 0x3D2400), after the last line
     // the words in all (entry 224) and the flags (225: bit 0 run-length, bit 1 it did not fit in 35,840 words).
+    // The picture's sum (kit 12; either kind of picture): its words taken two at a time as 32-bit numbers (the first
+    // the high half; an odd last word: the high half alone), added up modulo 2^32, in entries 226 (high) and 227;
+    // flags bit 2 says it is there. The slave SH2 adds up what it read and compares: a wrong word on the way to the
+    // console is counted (and the picture read again) instead of shown.
     reg        o_go, o_clear, o_busy, o_cleared;
     reg  [7:0] o_y;
     reg        o_b, o_lb, o_m;
@@ -500,7 +515,7 @@ module orfx_core (
     reg  [8:0] lt_wa;
     reg [15:0] lt_wd;
     wire [15:0] lt_q;
-    orfx_ram #(.AW(9), .DW(16)) mlt (.clk(clk), .we(lt_we), .wa(lt_wa), .wd(lt_wd), .ra({shown, addr[8:1]}), .rq(lt_q));
+    orfx_ram #(.AW(9), .DW(16)) mlt (.clk(clk), .we(lt_we), .wa(lt_wa), .wd(lt_wd), .ra({shown, a2[8:1]}), .rq(lt_q));
     reg  [8:0] o_x;
     reg [12:0] o_p;
     reg [14:0] o_c;
@@ -512,7 +527,12 @@ module orfx_core (
     reg  [3:0] o_st;
     reg [12:0] o_ccnt;
     localparam O_IDLE = 4'd0, O_RD = 4'd1, O_MAP = 4'd2, O_CHK = 4'd3, O_COL = 4'd4, O_H = 4'd5, O_HC = 4'd6,
-               O_EMIT = 4'd7, O_CLR = 4'd8, O_FL = 4'd9, O_E1 = 4'd10, O_E2 = 4'd11;
+               O_EMIT = 4'd7, O_CLR = 4'd8, O_FL = 4'd9, O_E1 = 4'd10, O_E2 = 4'd11, O_E3 = 4'd12, O_E4 = 4'd13;
+    reg [31:0] o_sum;                                           // the picture's sum (above)
+    reg        o_par;
+    always @(posedge clk)
+        if (rst | (o_st == O_IDLE & o_clear)) begin o_sum <= 32'd0; o_par <= 1'b0; end
+        else if (o_push) begin o_sum <= o_sum + (o_par ? {16'd0, o_wd} : {o_wd, 16'd0}); o_par <= !o_par; end
     wire       o_room = !wq_full & !o_push & !e_push;
     function [14:0] p_shadow(input [14:0] c, input s);
         reg [14:0] t;
@@ -615,7 +635,15 @@ module orfx_core (
                 o_st <= O_E2;
             end
             O_E2: begin
-                lt_we <= 1'b1; lt_wa <= {o_b, 8'd225}; lt_wd <= {14'd0, o_rovf, o_m};
+                lt_we <= 1'b1; lt_wa <= {o_b, 8'd225}; lt_wd <= {13'd0, 1'b1, o_rovf, o_m};
+                o_st <= O_E3;
+            end
+            O_E3: begin                                         // (the last word was pushed 2 clocks ago: the sum has it)
+                lt_we <= 1'b1; lt_wa <= {o_b, 8'd226}; lt_wd <= o_sum[31:16];
+                o_st <= O_E4;
+            end
+            O_E4: begin
+                lt_we <= 1'b1; lt_wa <= {o_b, 8'd227}; lt_wd <= o_sum[15:0];
                 o_st <= O_IDLE; o_busy <= 1'b0;
             end
             default: o_st <= O_IDLE;
@@ -797,7 +825,7 @@ module orfx_core (
     end
 
     assign st_busy = rendering | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 3'd0, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures
+    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 2'd0, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum)
     assign st_frames = frames;
     assign st_time = time20;
 
@@ -1109,32 +1137,35 @@ module orfx_core (
         end
         if (rst) begin n_heal <= 4'd0; n_wd <= 4'd0; wd_st <= 16'd0; end
     end
-//------------------------------------------------------------------------------------- the console's answer (pins)
+//------------------------------------------------------------------------------------- the console's answer: the rest
+    // The multiplexer for all but the picture, on the synchronised address of a clock ago (a3: the block RAMs were
+    // given a2 then, their word is here now). The SRAM channel's block puts it into q every clock while ans_live.
+    wire c_hi = a3[21:17] == 5'h1E;
     always_comb begin
-        q = 16'h0000;
-        if (in_hi & addr[16:9] == 8'h90) q = {1'b0, cpal_q};               // 0x3D2000-0x3D21FF
-        if (in_hi & addr[16:9] == 8'h92) q = lt_q;                         // 0x3D2400-0x3D25FF: the line table
-        else if (in_hi & addr[16:4] == 13'h1300)                           // 0x3D3000-0x3D300F
-            case (addr[3:1])
-                3'd0: q = 16'h4F52;
-                3'd1: q = 16'h4658;
-                3'd2: q = status;
-                3'd3: q = frames;
-                3'd4: q = time20;
-                3'd5: q = slots_last;
-                3'd6: q = ovf_last;
-                default: q = n_chk;                                        // 7: CHECKs done
+        q_s = 16'h0000;
+        if (c_hi & a3[16:9] == 8'h90) q_s = {1'b0, cpal_q};                // 0x3D2000-0x3D21FF
+        else if (c_hi & a3[16:9] == 8'h92) q_s = lt_q;                     // 0x3D2400-0x3D25FF: the line table
+        else if (c_hi & a3[16:4] == 13'h1300)                              // 0x3D3000-0x3D300F
+            case (a3[3:1])
+                3'd0: q_s = 16'h4F52;
+                3'd1: q_s = 16'h4658;
+                3'd2: q_s = status;
+                3'd3: q_s = frames;
+                3'd4: q_s = time20;
+                3'd5: q_s = slots_last;
+                3'd6: q_s = ovf_last;
+                default: q_s = n_chk;                                      // 7: CHECKs done
             endcase
-        else if (in_hi & addr[16:4] == 13'h1301)                           // 0x3D3010-0x3D301F: the state
-            case (addr[3:1])
-                3'd0: q = {1'b0, r_st, y};
-                3'd1: q = {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req};
-                3'd2: q = {5'd0, q_n};
-                3'd3: q = n_dup;
-                3'd4: q = n_bad;
-                3'd5: q = n_taken;
-                3'd6: q = {1'b0, sel_m, data_left};
-                default: q = {10'd0, wq_n};
+        else if (c_hi & a3[16:4] == 13'h1301)                              // 0x3D3010-0x3D301F: the state
+            case (a3[3:1])
+                3'd0: q_s = {1'b0, r_st, y};
+                3'd1: q_s = {e_st, o_st, sf_ph, p_busy, sc_busy, sc_pend, wq_full, rendering, d_busy, o_busy, go_req};
+                3'd2: q_s = {5'd0, q_n};
+                3'd3: q_s = n_dup;
+                3'd4: q_s = n_bad;
+                3'd5: q_s = n_taken;
+                3'd6: q_s = {1'b0, sel_m, data_left};
+                default: q_s = {10'd0, wq_n};
             endcase
     end
 //------------------------------------------------------------------------------------- the MCU's view (debug core
@@ -1143,17 +1174,16 @@ module orfx_core (
     reg [11:0] n_mcu;   // (bits 3-0 shown)                       // the MCU's accesses of the cart's memory while the core is on (saturates):
                                             // any is a fault - it takes the memory from the console and the core
                                             // (DraculaX CD32X docs/177-178: what froze v14-v25)
-    reg        pic_d, mcu_d;
+    reg        mcu_d;
     always @(posedge clk) begin
-        pic_d <= s0;
         mcu_d <= mcu_mem;
         if (rst) begin n_go <= 16'd0; n_show <= 16'd0; n_picrd <= 16'd0; n_swr <= 16'd0; n_srd <= 16'd0; n_prd <= 16'd0; n_lines <= 16'd0; n_mcu <= 12'd0; end
         else begin
             if (on_r & mcu_mem & !mcu_d & n_mcu != 12'h00F) n_mcu <= n_mcu + 12'd1;
             if (go_req) n_go <= n_go + 16'd1;
             if (show_p) n_show <= n_show + 16'd1;
-            if (s0 & !pic_d) n_picrd <= n_picrd + 16'd1;
-            if (sc_busy & sc_wr & sc_cnt == 3'd4 & !(sc_hit | con_s)) n_swr <= n_swr + 16'd1;
+            if (pic_go) n_picrd <= n_picrd + 16'd1;
+            if (sc_busy & sc_wr & sc_cnt == 3'd2) n_swr <= n_swr + 16'd1;
             if (sr_vld) n_srd <= n_srd + 16'd1;
             if (p_vld) n_prd <= n_prd + 16'd1;
             if (o_go) n_lines <= n_lines + 16'd1;
@@ -1167,7 +1197,7 @@ module orfx_core (
         n_wd != 4'd0 ? wd_st : n_srd,                                                   // 12: SRAM words read; after a
                                                                                         //     watchdog bite its {state, line}
         n_swr,                                                                          // 11: SRAM words written
-        n_picrd,                                                                        // 10: console picture reads
+        n_picrd,                                                                        // 10: picture words the console asked for
         n_show,                                                                         // 9
         n_go,                                                                           // 8
         {5'd0, q_n},                                                                    // 7

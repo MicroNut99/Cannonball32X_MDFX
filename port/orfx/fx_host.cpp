@@ -65,7 +65,7 @@ static void put(uint32_t w)              /* the stream file: 32-bit big-endian e
 }
 static bool state(OrfxState* s)          /* the core's status words 2, 3, 7 (the model is idle at once) */
 {
-    s->status = (uint16_t)((fx.bad ? 0x200 : 0) | (fx.gap ? 0x400 : 0) | fx.shown << 4 | 4);
+    s->status = (uint16_t)((fx.bad ? 0x200 : 0) | (fx.gap ? 0x400 : 0) | 0x20 | fx.shown << 4 | 4);
     s->frames = (uint16_t)fx.frames;
     s->checks = fx.n_chk;
     return true;
@@ -193,6 +193,18 @@ int main(int argc, char** argv)
                     { diffs++; printf("frame %d: line %d of the run-length picture does not end where the next starts\n", i, y); }
             }
             if (fx.lt[i & 1][225] & 2) rle_ovf++;
+        }
+        {   /* the picture's sum (kit 12): added up as the slave SH2 does it (32-bit numbers from the cart, big-endian),
+               against the model's (line table words 226-227, flags bit 2) */
+            static uint32_t sum_bad = 0;
+            const uint8_t* pc = fx.pic[i & 1];
+            const uint32_t n = fx.lt[i & 1][ORFX_LT_WORDS];
+            uint32_t sum = 0, k = 0;
+            for (; k + 1 < n; k += 2) sum += (uint32_t)pc[2 * k] << 24 | (uint32_t)pc[2 * k + 1] << 16 | (uint32_t)pc[2 * k + 2] << 8 | pc[2 * k + 3];
+            if (n & 1) sum += ((uint32_t)pc[2 * k] << 8 | pc[2 * k + 1]) << 16;
+            const uint32_t want = (uint32_t)fx.lt[i & 1][ORFX_LT_SUM] << 16 | fx.lt[i & 1][ORFX_LT_SUM + 1];
+            if (!(fx.lt[i & 1][ORFX_LT_FLAGS] & ORFX_LTF_SUM) || sum != want)
+                { diffs++; if (sum_bad++ < 5) printf("frame %d: the picture's sum %08x, the line table says %08x\n", i, sum, want); }
         }
         if (diffs)
         {

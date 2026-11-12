@@ -490,10 +490,28 @@ FAST static uint32_t fx_putn(const uint16_t* src, uint32_t n)
     return sum;
 }
 
+/* A word the game decides on is read until two reads in a row agree (8 at most). The SH2s share the cart bus, and on
+   the console a word read from the core now and then arrived as another (run 11's blinking pixels, FINDINGS): one
+   wrong status would end a wait early or call a right unit wrong. gFxReread counts the reads that did not agree. */
+static uint32_t gFxReread = 0;
+FAST static uint16_t fx_rd2(uint32_t n)
+{
+    volatile uint16_t* p = (volatile uint16_t*)FX_CART(ORFX_STATUS + 2 * n);
+    uint16_t a = *p;
+    for (int i = 0; i < 8; i++)
+    {
+        uint16_t b = *p;
+        if (a == b) break;
+        gFxReread++;
+        a = b;
+    }
+    return a;
+}
+
 static bool fx_idle(int32_t timeoutFrames)  /* the core done drawing (and loading) */
 {
     int32_t t0 = gFrameIndex;
-    while (FX_STATUS(2) & 3)
+    while ((FX_STATUS(2) & 3) || (fx_rd2(2) & 3))           /* (idle only when read so twice more) */
         if (gFrameIndex - t0 > timeoutFrames) return false;
     return true;
 }
@@ -501,9 +519,9 @@ static bool fx_idle(int32_t timeoutFrames)  /* the core done drawing (and loadin
 static bool fx_state(OrfxState* s)          /* after a unit: the core idle, then its status words 2, 3, 7 */
 {
     if (!fx_idle(120)) return false;
-    s->status = FX_STATUS(2);
-    s->frames = FX_STATUS(3);
-    s->checks = FX_STATUS(7);
+    s->status = fx_rd2(2);
+    s->frames = fx_rd2(3);
+    s->checks = fx_rd2(7);
     return true;
 }
 
@@ -513,7 +531,7 @@ static void fx_show(int32_t b)              /* SHOW b (first after a SYNC), unti
     {
         fx_put(ORFX_SYNC_WORD);
         fx_put((uint16_t)(ORFX_OP_SHOW | b));
-        if (((FX_STATUS(2) >> 4) & 1) == (uint16_t)b) return;
+        if (((fx_rd2(2) >> 4) & 1) == (uint16_t)b) return;
     }
 }
 
@@ -533,66 +551,130 @@ static bool fxInit()                        /* the key; is the core there? then 
     static const uint16_t key[3] = { 0x0F, 0x58, 0xE1 };
     for (int i = 0; i < 3; i++) (void)*(volatile uint16_t*)FX_CART(ORFX_KEY0 + 2 * key[i]);
     gFxToggle = 0; gFxKey = 0;
-    if (FX_STATUS(0) != 0x4F52 || FX_STATUS(1) != 0x4658) return false;     /* 'OR' 'FX' */
+    if (fx_rd2(0) != 0x4F52 || fx_rd2(1) != 0x4658) return false;           /* 'OR' 'FX' */
     fx_put(ORFX_SYNC_WORD);
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
-    gFxRle = (FX_STATUS(2) & 8) != 0;       /* (status bit 3: the core draws run-length pictures) */
+    gFxRle = (fx_rd2(2) & 8) != 0;          /* (status bit 3: the core draws run-length pictures) */
     orfx_bind(fx_put, fx_putn, fx_state);
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
 }
 
-/* slave: the finished picture (cart PIC_BASE) into the frame buffer, cache line by cache line, and its 256 slot
-   colours. The core's line table says which kind it is (ORFX_PIC_LT word 225): 320 x 224 bytes, or a run-length
-   picture - a third of the words on average (both SH2s share one bus: 35,840 words a frame held the game at 15 FPS,
-   run 11). The frame buffer's own line table is written for the kind every time; gFxCopied tells the master which
-   display mode goes with this page (2: a run-length picture that did not fit - not to be shown). */
+/* slave: the finished picture (cart PIC_BASE) into the frame buffer, and its 256 slot colours. The core's line table
+   says which kind it is (ORFX_PIC_LT word 225): 320 x 224 bytes, or a run-length picture - a third of the words on
+   average (both SH2s share one bus: 35,840 words a frame held the game at 15 FPS, run 11). The frame buffer's own
+   line table is written for the kind every time; gFxCopied tells the master which display mode goes with this page
+   (2: not to be shown - a run-length picture that did not fit, or one read wrong three times).
+
+   V9: every word is checked. On the console single words of the picture arrived wrong (run 11: pixels blinking at
+   the same places, FINDINGS "Run 11: blinking pixels"), so
+    - the picture is read through the cache-through address, a word after the other (no cache lines, no purge);
+    - a kit 12 core gives the picture's sum (line table words 226-227, flags bit 2): the slave adds up what it read
+      and reads the picture again when the sums differ (3 times at most) - gFxPicErr counts the wrong copies,
+      gFxPicBad the pictures still wrong after the third (those are not shown: the last picture stays);
+    - the line table and the colours are read until two reads agree (gFxReread counts the others).
+   The second status line shows E<wrong copies>; all three counts go to the debug core. */
 enum { FX_OVL_BASE = 0x100 + ORFX_RLE_MAX, FX_OVL_LINE = 324 };   /* the status rows' own run-length lines */
 static volatile int32_t gFxCopied = 0;
+static volatile uint32_t gFxPicErr = 0, gFxPicBad = 0, gFxSlaveReread = 0;
+static volatile uint32_t gFxVerify = 0, gFxFbErr = 0;   /* pipe bit 2: the frame buffer read back after the copy and
+                                                           added up - gFxFbErr counts the pages that did not read
+                                                           back as written (the 32X's side of the copy) */
+
+FAST static uint16_t fx_lt2(uint32_t i, uint32_t* reread)      /* a line table word, two reads agreeing */
+{
+    volatile uint16_t* p = (volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * i);
+    uint16_t a = *p;
+    for (int k = 0; k < 8; k++)
+    {
+        uint16_t b = *p;
+        if (a == b) break;
+        (*reread)++;
+        a = b;
+    }
+    return a;
+}
+
+/* n words from the cart into the frame buffer; returns their sum as the core makes it (two words a 32-bit number,
+   the first the high half; an odd last word: the high half alone) */
+FAST static uint32_t fx_copy_words(const volatile uint32_t* src, volatile uint32_t* dst, uint32_t n)
+{
+    uint32_t sum = 0;
+    uint32_t longs = n >> 1;
+    for (; longs >= 4; longs -= 4, src += 4, dst += 4)
+    {
+        uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
+        dst[0] = a; dst[1] = b; dst[2] = c; dst[3] = d;
+        sum += a; sum += b; sum += c; sum += d;
+    }
+    for (; longs; longs--) { uint32_t a = *src++; *dst++ = a; sum += a; }
+    if (n & 1)
+    {
+        uint16_t w = *(const volatile uint16_t*)src;
+        *(volatile uint16_t*)dst = w;
+        sum += (uint32_t)w << 16;
+    }
+    return sum;
+}
+
+FAST static uint32_t fx_sum_words(const volatile uint32_t* src, uint32_t n)    /* the same sum of n words where they are */
+{
+    uint32_t sum = 0;
+    uint32_t longs = n >> 1;
+    for (; longs >= 4; longs -= 4, src += 4) { uint32_t a = src[0], b = src[1], c = src[2], d = src[3]; sum += a; sum += b; sum += c; sum += d; }
+    for (; longs; longs--) sum += *src++;
+    if (n & 1) sum += (uint32_t)*(const volatile uint16_t*)src << 16;
+    return sum;
+}
+
 FAST static void slave_fx_copy()
 {
-    CacheClear();                           /* a new picture behind the same addresses */
-    const volatile uint16_t* lt = (const volatile uint16_t*)FX_CART(ORFX_PIC_LT);
     volatile uint16_t* tab = &MARS_FRAMEBUFFER;
-    const uint32_t* src = (const uint32_t*)(0x02000000u + ORFX_PIC_BASE);
-    const uint16_t flags = lt[225];
+    const volatile uint32_t* src = (const volatile uint32_t*)FX_CART(ORFX_PIC_BASE);
+    uint32_t reread = 0;
+    const uint16_t flags = fx_lt2(ORFX_LT_FLAGS, &reread);
     int32_t kind = 0;
-    if (flags & 1)                          /* run-length: each line where the core says, then its words */
+    uint32_t words = ORFX_RLE_MAX;
+    if (flags & ORFX_LTF_RLE)               /* run-length: each line where the core says, then its words */
     {
-        uint32_t words = lt[224];
-        if ((flags & 2) || words > ORFX_RLE_MAX) kind = 2;
+        words = fx_lt2(ORFX_LT_WORDS, &reread);
+        if ((flags & ORFX_LTF_OVF) || words > ORFX_RLE_MAX) kind = 2;
         else
         {
             uint16_t last = 0;
-            for (int y = 0; y < FRAME_HEIGHT; y++) { last = (uint16_t)(0x100 + lt[y]); tab[y] = last; }
+            for (int y = 0; y < FRAME_HEIGHT; y++) { last = (uint16_t)(0x100 + fx_lt2((uint32_t)y, &reread)); tab[y] = last; }
             for (int y = FRAME_HEIGHT; y < 256; y++) tab[y] = last;
-            volatile uint32_t* dst = (volatile uint32_t*)(tab + 0x100);
-            for (uint32_t i = 0; i < (words + 1) / 2; i += 4, src += 4)
-            {
-                uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
-                dst[i] = a; dst[i + 1] = b; dst[i + 2] = c; dst[i + 3] = d;
-            }
             kind = 1;
         }
     }
     else
-    {
         for (int y = 0; y < 256; y++)
             tab[y] = (uint16_t)(0x100 + (y < FRAME_HEIGHT ? y : FRAME_HEIGHT - 1) * (FRAME_WIDTH / 2));
-        for (int y = 0; y < S16_HEIGHT; y++)
+    if (kind != 2)
+    {
+        const bool summed = (flags & ORFX_LTF_SUM) != 0;
+        const uint32_t want = summed ? (uint32_t)fx_lt2(ORFX_LT_SUM, &reread) << 16 | fx_lt2(ORFX_LT_SUM + 1, &reread) : 0;
+        uint32_t sum = 0;
+        for (int tries = 0; ; tries++)
         {
-            volatile uint32_t* dst = (volatile uint32_t*)fbRow(y);
-            for (int x = 0; x < S16_WIDTH / 4; x += 4, src += 4)
-            {
-                uint32_t a = src[0], b = src[1], c = src[2], d = src[3];
-                dst[x] = a; dst[x + 1] = b; dst[x + 2] = c; dst[x + 3] = d;
-            }
+            sum = fx_copy_words(src, (volatile uint32_t*)(tab + 0x100), words);
+            if (!summed || sum == want) break;
+            (*UNCACHED(&gFxPicErr))++;
+            if (tries == 2) { (*UNCACHED(&gFxPicBad))++; kind = 2; break; }   /* wrong three times: not shown */
         }
+        if (*UNCACHED(&gFxVerify) && fx_sum_words((const volatile uint32_t*)(tab + 0x100), words) != sum)
+            (*UNCACHED(&gFxFbErr))++;       /* (what was read from the cart is not what the frame buffer holds) */
     }
     const volatile uint16_t* p = (const volatile uint16_t*)FX_CART(ORFX_PIC_PAL);
     uint16_t* q = UNCACHED(&gFxPal[0]);
-    for (int i = 0; i < 256; i++) q[i] = p[i];
+    for (int i = 0; i < 256; i++)
+    {
+        uint16_t a = p[i];
+        for (int k = 0; k < 8; k++) { uint16_t b = p[i]; if (a == b) break; reread++; a = b; }
+        q[i] = a;
+    }
+    if (reread) *UNCACHED(&gFxSlaveReread) += reread;
     *UNCACHED(&gFxCopied) = kind;
 }
 
@@ -1075,7 +1157,8 @@ int main()
     bool fxSent = false;                            /* a frame was sent (orfx_frame_done says if it was drawn) */
     int32_t fxPipe = 0;                             /* Y cycles it (to measure on the console): bit 0 plain pictures
                                                        (no run-length), bit 1 the stream and GO go before the copy
-                                                       starts, not after */
+                                                       starts, not after, bit 2 the slave reads the frame buffer
+                                                       back after its copy (the status line's E becomes F) */
     int32_t fxCopyWords = 0;                        /* the words of the picture being copied */
     uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
     int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
@@ -1117,7 +1200,7 @@ int main()
             if ((pad & SEGA_CTRL_X) && !(padOld & SEGA_CTRL_X)) showPanel = !showPanel;
 #endif
 #if CB_FX
-            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && g_fx) fxPipe = (fxPipe + 1) & 3;
+            if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && g_fx) fxPipe = (fxPipe + 1) & 7;
             else
 #endif
             if ((pad & SEGA_CTRL_Y) && !(padOld & SEGA_CTRL_Y) && !slaveFailed)
@@ -1200,6 +1283,14 @@ int main()
                     p = putStr(b, "SEND"); p = putMs(p, fxSendShow);
                     p = putStr(p, " W.FPGA"); p = putMs(p, fxWaitShow);
                     p = putStr(p, " W.COPY"); p = putMs(p, fxCopyShow);
+                    if (fxPipe & 4)             /* F: pages that did not read back as written (the frame buffer) */
+                        { p = putStr(p, " F"); p = putDec(p, (int32_t)(*UNCACHED(&gFxFbErr) % 1000), 3); }
+                    else                        /* E: picture copies read wrong from the cart (each read again) */
+                        { p = putStr(p, " E"); p = putDec(p, (int32_t)(*UNCACHED(&gFxPicErr) % 1000), 3); }
+                    {   /* /n: pictures wrong three times running (not shown); 9 = 9 or more */
+                        uint32_t bad = *UNCACHED(&gFxPicBad);
+                        p = putStr(p, "/"); p = putDec(p, (int32_t)(bad > 9 ? 9 : bad), 1);
+                    }
                     *p = 0;
                     if (kind) overlay_rle(26, b); else overlay(26, b);
                 }
@@ -1224,7 +1315,8 @@ int main()
             if (fxDrawn >= 0)               /* the picture just drawn: the console reads it; the slave copies it */
             {
                 fx_show(fxDrawn);
-                fxCopyWords = (FX_STATUS(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * 224) : ORFX_RLE_MAX;
+                fxCopyWords = (fx_rd2(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * ORFX_LT_WORDS) : ORFX_RLE_MAX;
+                *UNCACHED(&gFxVerify) = (uint32_t)(fxPipe >> 2) & 1;
                 if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
                 fxShown = true;
             }
@@ -1278,11 +1370,17 @@ int main()
                     ordbg_val(ORDBG_V_PR + 5, FX_STATUS(12));         /* units wrong (words lost: sent again) */
                     ordbg_val(ORDBG_V_PR + 6, FX_STATUS(4));          /* its last frame's time, 20 us units */
                     ordbg_val(ORDBG_V_WAIT, (uint16_t)orfx_n_retry);  /* units sent again (in all) */
-                    ordbg_val(ORDBG_V_BANDS, (uint16_t)orfx_n_skipped);   /* frames not drawn (in all) */
-                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4 | gFxDispMode << 6));
+                    {   /* low byte: frames not drawn (in all); high byte: picture copies the slave read wrong */
+                        uint32_t e = *UNCACHED(&gFxPicErr); if (e > 255) e = 255;
+                        ordbg_val(ORDBG_V_BANDS, (uint16_t)((orfx_n_skipped & 0xFF) | e << 8));
+                    }
+                    ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4 | gFxDispMode << 7));
                     ordbg_val(ORDBG_V_COLOURS, (uint16_t)fxCopyWords);   /* the picture's words (35,840 plain) */
                     ordbg_val(ORDBG_V_PAD, pad);
-                    ordbg_val(ORDBG_V_STATE, (uint16_t)cannonball::state);
+                    {   /* low byte: the game's state; high byte: reads of the core that had to be made again (both SH2s) */
+                        uint32_t r = gFxReread + *UNCACHED(&gFxSlaveReread); if (r > 255) r = 255;
+                        ordbg_val(ORDBG_V_STATE, (uint16_t)(((uint32_t)cannonball::state & 0xFF) | r << 8));
+                    }
                 }
 #endif
             }

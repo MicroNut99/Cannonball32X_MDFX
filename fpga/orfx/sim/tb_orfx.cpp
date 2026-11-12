@@ -2,12 +2,18 @@
 //
 // The stream the PC bench recorded (port/orfx/fx_host OUTRUN.PAK <frames> <folder>: stream.bin and the three
 // graphics files) goes into the core as the 32X sends it: console reads of the command window, back to back with
-// /OE held low (the 32X does that), each read CE/OE low CYC clocks. The same words go into the C model. After each
-// GO the bench waits for the core (status reads), then compares the picture and the 256 slot colours with the
-// model's: from the SRAM model directly, and every PIC_EVERY frames through the console's reads (SHOW, then the
-// 35,840 words and the colours read as the slave does, the data taken SAMPLE clocks into each read).
-// While the core draws, the console reads the shown picture now and then (the slave copying): the core must give
-// way and do its own access again.
+// /OE held low (the 32X does that), each read CE/OE low CYC clocks (17: 340 ns - an SH2's cart read is 8 of its
+// clocks, 348 ns). The same words go into the C model. After each GO the bench waits for the core (status reads),
+// then compares the picture and the 256 slot colours with the model's: from the SRAM model directly, and every
+// PIC_EVERY frames through the console's reads (SHOW, then the 35,840 words and the colours read as the slave
+// does, the data taken SAMPLE clocks into each read: 15 = 300 ns unless given).
+// While the core draws, the console reads the shown picture now and then (the slave copying).
+//
+// The console's bus as the owner's console showed it (run 11's blinking pixels): the address of a read moves on to
+// the next one's EARLY clocks (2 = 40 ns unless EARLY=n) BEFORE the data is taken - the two SH2s share the cart bus.
+// The data taken then must be the data that was there before the address moved: TRAP HOLD counts where it is not.
+// (Kit 11's core, whose answer followed the pins, fails this with every read.) The longest time from a picture
+// read's address to its answer is printed: it must be well under the 300 ns the console allows.
 //
 // The memories: the SRAM answers at once (10 ns parts); the second PSRAM answers only after the address has been
 // steady 4 clocks with OE (70 ns parts; else garbage).
@@ -31,13 +37,14 @@ static void prof() { }
 static uint64_t clocks;
 static std::vector<uint16_t> sram(1 << 18), psram(1 << 22);
 static uint32_t ps_addr_last = 0xffffffff, ps_steady = 0;
-static int SAMPLE = 3, CYC = 17;
+static int SAMPLE = 15, CYC = 17, EARLY = 2;
+static unsigned hold_viol = 0, late_max = 0, pic_reads = 0;
 static uint32_t rng = 1;
 static uint32_t rnd() { rng = rng * 1103515245u + 12345u; return rng >> 8; }
 
 static bool pin_we = false; static uint32_t pin_addr = 0; static unsigned sram_viol = 0;
-static uint32_t sram_word() { return (top->pic_sel ? top->pic_addr : top->s_addr) >> 1 & 0x3ffff; }   // map_orfx.sv's multiplexer
-static bool sram_we() { return !top->pic_sel && top->s_wen && (top->s_we_lo || top->s_we_hi); }
+static uint32_t sram_word() { return top->s_addr >> 1 & 0x3ffff; }     // (map_orfx.sv: the core's registers, nothing else)
+static bool sram_we() { return top->s_we_lo || top->s_we_hi; }
 
 // the memories, from the core's outputs (the wrapper's multiplexer as map_orfx.sv has it)
 static void mem_eval()
@@ -76,14 +83,38 @@ static void tick()
 
 // a console read of cart address a (22 bits); hold: /OE stays low after it (back to back)
 static bool oe_low = false;
+static uint32_t next_addr()                     /* where the bus goes next: the other SH2's read, anywhere */
+{
+    switch (rnd() % 5) {
+        case 0:  return 0x100000 + (rnd() & 0xffffe);                    /* its code in the cart */
+        case 1:  return ORFX_STATUS + 2 * (rnd() % 16);                  /* the core's status */
+        case 2:  return ORFX_PIC_PAL + 2 * (rnd() % 256);
+        case 3:  return ORFX_PIC_BASE + 2 * (rnd() % 35840);             /* another picture word */
+        default: return ORFX_PIC_BASE + 0x1F000 + (rnd() & 0xffe);       /* (in the area, nothing there) */
+    }
+}
+static uint16_t pins() { mem_eval(); top->eval(); return top->area_rd ? top->q : 0xFFFF; }
 static uint16_t con_read(uint32_t a, bool hold)
 {
     top->addr = a; top->ce_lo_n = 0; top->oe_n = 0; oe_low = true;
-    uint16_t v = 0;
+    const bool pic = a >= ORFX_PIC_BASE && a < ORFX_PIC_BASE + 71680;
+    uint16_t v = 0, before = 0, last = 0;
+    unsigned settled = 0;
     for (int c = 0; c < CYC; c++) {
-        if (c == SAMPLE) { mem_eval(); top->eval(); v = top->area_rd ? (top->pic_rd ? top->sram_do : top->q) : 0; }
+        uint16_t now = pins();
+        if (c == 0 || now != last) settled = c;
+        last = now;
+        if (c == SAMPLE) v = now;
+        if (EARLY && c == CYC - EARLY) { before = now; top->addr = next_addr(); }   /* the bus moves on early */
         tick();
     }
+    if (EARLY) {                                /* what the console takes at the read's end: still the same word? */
+        uint16_t at_end = pins();
+        const bool live = a >= ORFX_STATUS && a < ORFX_STATUS + 0x20;   /* (the status changes by itself) */
+        if (at_end != before && !live) { if (hold_viol++ < 5) printf("TRAP HOLD: the answer changed %d ns after the address moved on (read of %06x: %04x, then %04x; clock %llu)\n", EARLY * 20, a, before, at_end, (unsigned long long)clocks); }
+        if (SAMPLE >= CYC - EARLY) v = at_end;
+    }
+    if (pic) { pic_reads++; if (settled > late_max) late_max = settled; }
     if (!hold) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; tick(); tick(); }
     return v;
 }
@@ -134,6 +165,7 @@ int main(int argc, char** argv)
     std::string dir = argv[1];
     int maxf = argc > 2 ? atoi(argv[2]) : 100;
     if (argc > 3) SAMPLE = atoi(argv[3]);
+    if (getenv("EARLY")) EARLY = atoi(getenv("EARLY"));
     if (argc > 4) rng = (uint32_t)atoi(argv[4]);
     auto stream = load(dir + "/stream.bin");
     auto gs = load(dir + "/gfx_sprites.bin"), gt = load(dir + "/gfx_tiles.bin"), gr = load(dir + "/gfx_road.bin");
@@ -154,7 +186,7 @@ int main(int argc, char** argv)
     top->rst = 1; for (int i = 0; i < 10; i++) tick(); top->rst = 0; tick();
 
     // off: the picture area is not answered
-    if (con_read(ORFX_STATUS, false) != 0 || top->on) { printf("FAIL: answers before the key\n"); return 1; }
+    if (con_read(ORFX_STATUS, false) != 0xFFFF || top->on) { printf("FAIL: answers before the key\n"); return 1; }
     con_read(ORFX_KEY0 + 2 * 0x0F, false); con_read(0x123456, false); con_read(ORFX_KEY0 + 2 * 0x0F, false);
     con_read(ORFX_KEY0 + 2 * 0x58, false); con_read(ORFX_KEY0 + 2 * 0xE1, false);
     if (con_read(ORFX_STATUS, false) != 0x4F52 || con_read(ORFX_STATUS + 2, false) != 0x4658) {
@@ -257,7 +289,7 @@ int main(int argc, char** argv)
         {
             if (!full) { for (int k = 0; k < 8 && ((status() >> 4) & 1) != buf; k++) { sync_rd(); put((uint16_t)(ORFX_OP_SHOW | buf)); con_idle(4); }
                          orfx_sync(&m); orfx_word(&m, (uint16_t)(ORFX_OP_SHOW | buf)); shown = buf; }
-            for (int i = rle ? 0 : 224; i < 226; i++)
+            for (int i = rle ? 0 : 224; i < 228; i++)
                 if (con_read(ORFX_PIC_LT + 2 * i, false) != m.lt[buf][i]) { cdiffs++; if (lt_bad++ < 5) printf("frame %d: line table word %d: the core %04x, the model %04x\n", frame, i, con_read(ORFX_PIC_LT + 2 * i, false), m.lt[buf][i]); }
         }
         int pdiffs = 0;
@@ -290,7 +322,11 @@ int main(int argc, char** argv)
            con_read(ORFX_STATUS + 26, false), con_read(ORFX_STATUS + 22, false), con_read(ORFX_STATUS + 24, false), dropped, retries);
     printf("run-length pictures among them: %d\n", rle_frames);
     printf("SRAM pin traps (the address changing around WE): %u\n", sram_viol);
-    printf("%s\n", (bad || sram_viol) ? "FAIL" : "PASS");
+    printf("hold traps (the answer changing within %d ns of the address moving on): %u\n", EARLY * 20, hold_viol);
+    printf("picture reads through the console: %u; the latest answer %u ns after its address\n", pic_reads, late_max * 20);
+    const bool late = late_max > 13;            /* 260 ns: the console takes it at about 320 */
+    if (late) printf("TRAP LATE: a picture word took more than 260 ns\n");
+    printf("%s\n", (bad || sram_viol || hold_viol || late) ? "FAIL" : "PASS");
     delete top;
-    return bad ? 2 : 0;
+    return (bad || sram_viol || hold_viol || late) ? 2 : 0;
 }

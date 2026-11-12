@@ -10,7 +10,8 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 | `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
 | `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
 | `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
-| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults |
+| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the seven commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |
+| `tools/blink_video.py` | a close-up video of the TV read pixel by pixel: which game pixels change in a still scene (how run 11's wrong words were found) |
 | [FINDINGS.md](FINDINGS.md) | **what was found, the console runs, the traps: read it first** |
 
 ## Checked (11 Nov 2026)
@@ -22,3 +23,13 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 - Quartus 25.1std Lite: 7,970 LEs (52 %), 324,032 memory bits, every slack positive (worst setup 2.875 ns, hold
   0.114 ns); rbf md5 `603205ec18dc791354b9a33be5928972`.
 - **Not yet: the console.**
+
+## Since then (12 Nov 2026) - the console runs are in FINDINGS.md
+
+Run 10: the FPGA draws the game on the console. Run 11: clean but for single words blinking where the two SH2s
+take turns on the cart bus, 15 FPS in the race. **Kit 12 / the V9 disc** (not yet on the console): every answer of
+the core from a register that changes 80 ns or more after the address, the memories the core's alone, run-length
+pictures (a third of the words to copy), the picture's sum checked by the game (`E<n>/<m>` on the status line).
+Verilator: every picture, line table and sum equal to the model's with words lost, read twice, strays, the slave
+copying and the address moving on 40-100 ns before the data is taken; a picture word is there 200 ns after its
+address at the latest (the 32X allows 348).

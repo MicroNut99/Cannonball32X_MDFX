@@ -8,7 +8,10 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
-**Status: M3 – the game on screen, drawn by both SH2s (no sound yet).**
+**Status (12 Nov 2026): the game with CD music, the arcade's effects and the options window (M4, M5); on the Mega
+EverDrive PRO the cart's FPGA draws the picture ([fpga/orfx](fpga/orfx/README.md): on the console since run 10 -
+[what was found](fpga/orfx/FINDINGS.md)). Not there yet: 30 FPS in the race on the console, high scores kept
+(`Config::save_scores` is empty).**
 
 M1 on the console (Sega CD + 32X + RAM cart): OUTRUN.PAK loads, attract mode drives itself at
 30 ticks a second, and one game tick takes about 17–20 ms of the master SH2 (one 30 fps frame is
@@ -80,8 +83,9 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
 | M1 | Engine compiles for the SH2 and runs with no picture; frame counter on screen | it fits and runs; how much CPU the game logic takes |
 | M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer (done: first version) | what it looks like, frames per second |
 | M3 | Drawing split over both SH2s (done: first version) | speed |
-| M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects | – |
-| M5 | Pad, menus, high scores saved in the cart | a playable disc |
+| M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects (done on the EverDrive build) | – |
+| M5 | Pad, menus (done: the options window, music in the attract mode), high scores saved in the cart (not yet) | a playable disc |
+| M6 | The EverDrive PRO's FPGA draws the picture (`fpga/orfx`; done: run 10 on the console) | 30 FPS |
 
 ### What was found so far (trial compile with the SH2 compiler)
 - The engine is small: about 95 KB of code for the game and the video parts.

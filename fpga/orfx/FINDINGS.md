@@ -29,6 +29,10 @@ The log of what was found while making OutRun CD32X's FPGA renderer, newest last
 - Rules that held (from README-FPGA-FINDINGS, Rayman CD32X, Metal Slug CD32X): the console always wins a memory
   (from the pins, at once); an engine access the console overlapped is done again; answers come from the pins
   (a multiplexer, or block RAM addressed by them); commands are reads.
+  **(Two of them did not hold on the console. "The console wins a memory from the pins" is wrong for a memory the
+  core writes: run 10. "Answers come from the pins" is wrong for an answer faster than a ROM: run 11's blinking
+  pixels. From kit 12 the core's memories are its own, their pins from registers, and every answer is a register
+  that changes 80 ns or more after the address - "Run 11: blinking pixels" below.)**
 - **Every block RAM's read address combinational from the current state** (data in the next state). A first draft
   set the addresses in registers: two clocks of latency, wrong data. Fixed before any test; noted because it is
   the easy mistake.
@@ -205,8 +209,10 @@ Checked:
 
 ## Run 11 (kit 10's core 3889131a, V7 disc, started from the SD card, 12 Nov 02:26): the picture clean, still 15 FPS
 
-- **No stray tile, no speck, in any scene of the owner's videos**: the SRAM's pins from registers were the cure. And
-  no wrong pixels every 16: the console takes the picture's first word of a burst late enough (20-40 ns more).
+- **No stray tile and no lasting speck in any scene of the owner's videos**: the SRAM's pins from registers were the
+  cure for those. (Written first as "no speck" from frames looked at as a whole. **Wrong: single words of the
+  picture were still wrong for a frame at a time - the owner saw pixels blinking and filmed them close up. The next
+  section.**)
 - **Still 15 FPS in the race** (P0): SEND 7.8 ms at 228 words, 15.1 at 2,440 (7 ms that do not depend on the
   words + 3.3 us a word), and **the logic went from 17-21 ms to 22-27 ms a tick**. The stream got shorter, so the
   slave's copy of the picture now runs into the next tick's logic - and slows it. **The 32X has one bus for both
@@ -229,6 +235,103 @@ Checked:
 - Kit 11's core (a18b59fc, built 12 Nov 03:10): 9,529 LEs, 342,976 memory bits, worst hold slack 0.122 ns, no
   setup slack negative. Not yet run on the console.
 
+## Run 11: blinking pixels (the owner's close-up videos read pixel by pixel, 12 Nov) -> kit 12, the V9 disc
+
+**What the owner saw:** on the start line, pixels blinking - many of them, always in the same places.
+
+**How it was read** (`fpga/orfx/tools/blink_video.py`; a phone filming the TV, 1920 x 1080, 30 frames a second, a
+game pixel about 7 x 8 camera pixels): 60 frames of a still scene, each registered to the middle one (the phone
+drifts 2-8 pixels a frame: without this every edge "changes"), the camera's picture mapped onto the game's 320 x
+224 pixels (features matched against the PC bench's picture of the same scene), then every game pixel's colour in
+every frame against its median. Looking at frames by eye, or differencing unregistered frames, shows nothing of
+this - the first two attempts did exactly that and found nothing.
+
+**What it shows** (kit 10's core, the V7 disc, plain pictures; two views of the start line, 4 s in all):
+- The wrong pixels come **in pairs: one 16-bit word of the picture**, wrong in the frame buffer for one picture
+  (two video frames: the game ran at 15), right again in the next. Not single pixels, not groups of 16 (an SH2
+  cache line), not parts of a sprite.
+- **Always the same few places**: picture words 0x5277, 0x5A7A/7B/7F, 0x5E76/77/7A/7B/7F, 0x7276/77/7A/7B/7F,
+  0x767F (lines 131, 144, 151, 183, 189; word = y x 160 + x / 2) - words 0x276-0x27F of every 1,024, in five of
+  the twelve such places in view. Lines 151 and 183 (0x1400 words apart) were always wrong together, at the same
+  one of those five words; about every second picture had one. Nothing anywhere else in 2 x 21,000 pixels
+  (the palms' dither flips with the registration: one channel by ~60 - not the console; the script marks it).
+- The wrong colours are colours of the scene, not the same one each time at a place.
+- The game's own art has white dots in the palms and the START letters (Cannonball's picture has them too): those
+  do not blink.
+
+**What that means.** Words at fixed places, with everything else right: not the renderer (its picture is the
+model's, bit for bit, in 1,500 frames of Verilator), not the SRAM's pins (that was run 10: stray writes stay until
+the word is drawn again), not the SH2's cache (lines of 16 bytes). It is single reads of the cart going wrong where
+the slave's copy and the master's own cart reads (its program runs from the cart) take turns on the bus - the
+scene is still, so both do the same thing at the same place in every frame, give or take a few words.
+**Taken from that, not measured (the console cannot be probed):** when the bus passes from one SH2 to the other,
+the address moves on at about the moment the first one's data is taken. A ROM keeps its data for tens of ns after
+an address change. Kit 10/11's answer did not: the picture came straight from a 10 ns SRAM at the console's
+address pins, and the core stopped answering the moment the address left its area.
+The Verilator bench has that bus now (`EARLY`, on in every run: the address moves on 40 ns before the data is
+taken, to another read anywhere): **kit 11's core gives another word in 149,481 of 200,000 picture reads.**
+
+**Kit 12 (the core) - every answer from a register, and held:**
+- A picture word: when the synchronised address has been the same 2 clocks, the core's SRAM channel reads it (first
+  in line) into the answer register; it is there 140-200 ns after the address (a 32X cart read from an SH2 is 8 of
+  its clocks, 348 ns: hardware manual 1.12) and stays until the next word is. The colours, the line table and the
+  status go through the same register (taken once the address was the same 4 clocks).
+- The core drives the data pins from 4 clocks after an address came into its area until 4 clocks after one left
+  (CE and OE gate the pins at once): **the data never changes less than 80 ns after the address did.** The bench:
+  0 changes with the address moving on 40, 60, 80 and 100 ns early (TRAP HOLD), the latest answer 200 ns (TRAP
+  LATE at 260).
+- **Nothing asynchronous at a memory's pins any more**: the SRAM and the second PSRAM are the core's alone, their
+  pins from its registers (the console's address no longer reaches the SRAM; the block RAMs are read at the
+  synchronised address - an M9K can lose its contents to an address changing at its clock edge).
+- A side effect worth having: the SRAM is the core's between the console's words, not only between its bursts -
+  **with the slave copying a whole plain picture the core draws a frame in 20.1 ms on average instead of 29.5**
+  (Verilator, COPY=12, the same 24 frames; worst 24.9 against 34.2).
+- The PSRAM read: the address and OE 7 clocks, the data taken at the 7th (it was taken at the 5th, then 2 clocks of
+  watching for the console): the same time a word, 40 ns more for the data.
+- The picture's sum: the output unit adds the picture's words up (two words a 32-bit number, modulo 2^32) into line
+  table words 226-227, flags bit 2. Status bit 5 = kit 12.
+
+**The V9 disc (the game) - nothing read from the core is believed unchecked:**
+- The slave reads the picture through the cache-through address (no cache lines, no purge), adds it up and
+  compares with the core's sum: a wrong copy is counted and the picture read again (3 times at most; still wrong:
+  not shown, the last picture stays). **The second status line ends in `E<n>/<m>`: the copies read wrong so far,
+  and the pictures wrong three times running (9 = 9 or more).** With kit 12 it should stay E0/0. E counting alone:
+  the bus still gives wrong words now and then and the game heals them. The second number counting: the same wrong
+  words every time - the picture in the core's SRAM is not what the core drew.
+- The line table, the colours and every status word the game decides on are read until two reads agree.
+- The debug core's values: NOT DRAWN's high byte = pictures read wrong, STATE's high byte = reads made again.
+- An older core with V9: no sum (flags bit 2 is 0), nothing compared, the pictures as before.
+
+**Checked:** PC bench 1,200 frames equal to Cannonball, the sums right as the slave adds them. Verilator: plain and
+run-length pictures, every fault (words lost, read twice, strays, the slave copying), the address moving on early:
+every picture, line table and sum equal to the model's; 0 SRAM pin traps, 0 hold traps. ares: 30 FPS, the right
+picture, E0; with `ARES_ORFX_FAULT=pic=30000,st=300` (wrong words on purpose) the picture is the clean run's pixel
+for pixel at 29-30 FPS and the line shows E241/0 (241 copies read again, none shown wrong) - the V8 disc shows the
+wrong pixels there, as the console did (`pic=300`: 6,516 pixels of the frame checked). Y at P4-P7 (pipe bit 2): the
+slave also reads the frame buffer back after its copy and the line shows `F<n>`, the pages that did not read back
+as written - the 32X's side of the copy, for the case that pixels blink with E0.
+**Not yet run on the console.**
+
+Verilator runs behind this (each: every picture, line table, sum and colour equal to the model's, 0 SRAM pin
+traps, 0 hold traps, the latest picture word 200 ns after its address): plain pictures 60 frames (1.5 M picture
+words through the console); run-length 60 frames with every fault, the address moving on 60 ns early, the data
+taken at 260 ns; 150 frames run-length with every fault and the slave copying (4.7 M words); 150 frames plain with
+strays, glitches and repeats (2.5 M words); the address moving on 80 and 100 ns early.
+On the owner's PC (12 Nov 06:05): `fpga\orfx\rtl\orfx_core.sv` md5 7f0c5c28..., `mapper\map_orfx.sv`
+24d71ffc... (build_orfx.bat makes `disc\mega-pro.rbf` from them); the V9 disc `disc\OR_CD32X_EDCD14_V9.bin`
+66558ac1..., `.cue` fb806a8b...; the launcher `EDCD_OR_CD32X_EDCD14_V9.32X` 7fe430a2... (the same bytes as V8's:
+the program is on the disc).
+
+**For the next AI:**
+- A video of the TV is evidence only after registration to the game's pixels. "I looked at the frames and saw
+  nothing" is not a finding.
+- **A core's answer to the console must have a ROM's manners: nothing changes on the data pins for 80 ns after
+  the address changes** - register the answer, hold the drive. The fastest path on the cart is the one that
+  shows what the bus does between two readers. krikzz's own mappers answer from a 70 ns PSRAM and get this for
+  free; a core that answers from registers, block RAM or SRAM does not.
+- **Whatever the game reads from the cart and acts on needs a check the game makes** (a sum, two reads agreeing):
+  the commands had one from V6 on, the picture had none until V9.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -240,6 +343,10 @@ Checked:
 | **MCU memory accesses** | the core, registers 80-95 word 15 bits 11-8; `or_poll.py` "!! MCU MEMORY ACCESSES"; `or_dump.py` | the USB side reading or writing the cart's memory while the core is on: it takes the memory from the console and the core (krikzz mem_ctrl; DraculaX CD32X docs/177-178, what froze its v14-v25) | |
 | requests asked again / the watchdog | the core, registers 80-95 word 15 (bits 3-0 / 7-4; MCU accesses bits 11-8), word 12 after a bite; `or_poll.py` "!!" | the sprite fetcher waiting with no PSRAM read on the way; the renderer 21 ms in one state (the line handed on, the frame goes on) | run 9: the stop these now catch |
 | **SRAM pin trap** | the Verilator bench (`sim/tb_orfx.cpp`): "TRAP SRAM", a count at the end, FAIL if any | the SRAM's address changing in the clock before, during or after a clock with WE (a real SRAM writes wherever the address goes) | kit 9's core: 77,476 in 12 frames = run 10's stray tiles and specks |
+| **hold trap** | the bench: "TRAP HOLD" (`EARLY=n` clocks, 2 unless given), FAIL if any | the core's answer changing when the console's address moves on before the data is taken (the two SH2s taking turns on the cart bus) | kit 11's core: 3 reads of 4 = run 11's blinking pixels |
+| late trap | the bench: "TRAP LATE"; the latest answer printed | a picture word later than 260 ns after its address (the console takes it at ~320) | kit 12: 200 ns |
+| **the picture's sum** | the core (line table words 226-227, flags bit 2); the slave SH2 (`slave_fx_copy`); the status line's `E<n>`; debug value NOT DRAWN's high byte | a picture word that arrived wrong: counted, the picture read again (3 times at most) | ares `pic=N` |
+| two reads agreeing | the game (`fx_rd2`, `fx_lt2`, the colours); debug value STATE's high byte | a status, line table or colour word that arrived wrong | ares `st=N` |
 | the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
 | the core stopped / the slave stopped | the game (`fx_idle` 2 s; the copy wait) | `4B6E` / `4B6D`, then `4BF0` and the core's state words posted; the SH2s draw | run 4 |
 | ordbg window counts and trail | `fpga/ordbg` (registers 0-79), `or_dump.py` | which cart windows the console reaches, the last accesses | run 8: window 6 never |
@@ -259,7 +366,9 @@ model traps what the real core would get wrong, and can inject the console's kin
 ```
 ARES_ORFX_TRAP=log|stop|off        (log: "[orfx trap] CODE frame N t=..: what", a summary at the end;
                                     stop: the first fatal trap ends the run with exit code 77)
-ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F
+ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F,pic=N,st=N
+                                   (pic: a word of the picture, colours or line table arrives as another, 1 in N -
+                                    run 11's blinking pixels; st: a status word with a bit wrong)
 ARES_EDP_USB=period=P,len=L,at=A,chip=C   (any EverDrive model: a USB read of the cart's memory)
 ```
 
@@ -291,9 +400,13 @@ SH2s draw.
 
 ## To do (in order)
 
-1. Kit 8 (V6 disc + V6 core): does the core draw on the console now that the stream is in window 7? The poll's
-   "FPGA:" line: frames, units wrong, MCU accesses (must be 0).
-2. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model) - less urgent
-   now that nothing out of step is ever written.
-3. Speed: the stream is 7.5 us a word on the console (10.5 ms a frame); the core draws in 7-19 ms; logic 18.9 ms.
-   30 FPS needs the stream sent while the core draws the previous frame, and the sprite fetch (14 clocks a word).
+1. **Kit 12 + the V9 disc on the console**: is the blinking gone, what does `E<n>/<m>` say, the FPS in the race
+   (P0 run-length; Y steps the pipe). `E` counting with kit 12 = the bus still gives wrong words (the game heals
+   them): then the hold is too short or the cause is another. Blinking with E0/0 = the fault is after the read:
+   Y to P4 (the frame buffer read back) and `F<n>` says whether the frame buffer holds what was written.
+2. 30 FPS in the race: logic 17-21 ms + stream + copy on one bus. Kit 12 leaves the SRAM to the core between the
+   console's words (a third faster with the copy running), V8's run-length pictures cut the copy to a third. If it
+   is still short: the two-tick catch-up (2 logic ticks + a send over 50 ms holds the game at 15), the stream
+   sent while the core draws.
+3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
+4. The status lines off unless asked for (Z shows them), once the speed is settled.
