@@ -1,7 +1,7 @@
 From b0db29489c25dfde9eac736552612d4ec2e346c9 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 11 Nov 2026 15:14:07 -0800
-Subject: [PATCH 1/4] EverDrive PRO: the 'orfx' model (OutRun CD32X's renderer
+Subject: [PATCH 1/5] EverDrive PRO: the 'orfx' model (OutRun CD32X's renderer
  core, with the ordbg recorder)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -759,7 +759,7 @@ index 0000000..c038ee7
 From 2030fceb84cbc3cbbf415bfabf9c33f867683a54 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 11 Nov 2026 17:43:04 -0800
-Subject: [PATCH 2/4] orfx model: the command window at 0x300000 with its 0-3
+Subject: [PATCH 2/5] orfx model: the command window at 0x300000 with its 0-3
  count, the state words
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -859,7 +859,7 @@ index 6016056..9eaa3b2 100644
 From 4dc271c3e10ae86fc1d4992e3a7980fb04b82668 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Wed, 11 Nov 2026 18:24:10 -0800
-Subject: [PATCH 3/4] orfx model: traps (ARES_ORFX_TRAP) and injected faults
+Subject: [PATCH 3/5] orfx model: traps (ARES_ORFX_TRAP) and injected faults
  (ARES_ORFX_FAULT), console reads of banks 16+ trapped
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -1143,7 +1143,7 @@ index c038ee7..1fd7069 100644
 From 15dcbba70765134c825cac3aec26a4471621fe08 Mon Sep 17 00:00:00 2001
 From: MicroNut99 <317976051+MicroNut99@users.noreply.github.com>
 Date: Wed, 11 Nov 2026 20:18:12 -0800
-Subject: [PATCH 4/4] orfx model V6: units with CHECK sum+count, scrambled
+Subject: [PATCH 4/5] orfx model V6: units with CHECK sum+count, scrambled
  words, gaps, writes held until a right CHECK; ARES_EDP_USB (a USB read of the
  cart's memory); the traps table in README-CD32X.md
 
@@ -1730,6 +1730,36 @@ index 1fd7069..daaffef 100644
      }
  }
  
+-- 
+2.43.0
+
+
+From 0e99dbb8a2c6f57ad2294ac375034f7e423e433e Mon Sep 17 00:00:00 2001
+From: MicroNut99 <317976051+MicroNut99@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 20:24:53 -0800
+Subject: [PATCH 5/5] orfx model: an injected repeat is not a word while busy
+ (the core drops it before its queue)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01GSJdoPgGakRdHrBupxApCY
+---
+ ares/md/cartridge/board/orfx/orfx_board.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/ares/md/cartridge/board/orfx/orfx_board.h b/ares/md/cartridge/board/orfx/orfx_board.h
+index 2b0aec5..09ba77e 100644
+--- a/ares/md/cartridge/board/orfx/orfx_board.h
++++ b/ares/md/cartridge/board/orfx/orfx_board.h
+@@ -183,7 +183,8 @@ struct OrFx {
+   }
+ 
+   template<typename RamRead> auto word(u32 tg, u16 a, u64 us, RamRead ramRead) -> void {
+-    if(busy(us)) t.trap(OrFxTraps::WORD_WHILE_BUSY, f->frames, us, "a word %.1f ms before the core is idle", (busyUntil - us) / 1000.0);
++    bool dup = tg == (u32)f->q_tog && a == f->q_last;   //(a read seen twice: the core drops it before its queue)
++    if(busy(us) && !dup) t.trap(OrFxTraps::WORD_WHILE_BUSY, f->frames, us, "a word %.1f ms before the core is idle", (busyUntil - us) / 1000.0);
+     //in step (the A17 right, no gap, no CHECK words pending): the word, decoded, checked before the model takes it
+     if(tg != (u32)f->q_tog && !f->poison && !f->chk_pend) {
+       u16 w = a ^ (u16)(f->q_key + ORFX_KEY_STEP);
 -- 
 2.43.0
 

@@ -128,6 +128,16 @@ Checked:
 - **Verilator** (the RTL, the same stream unit by unit, the verdict read through the console's pins): lost words,
   lost pairs, reads seen twice, 40 ns address glitches, sampled at 40/60/80 ns: every picture equal to the model.
 
+- **ares** (V6 disc, 4,800 frames each, 11 Nov): no faults - no trap, 29-30 FPS, the right picture; `gap=2000` -
+  only SEQ_GAP (1,804, each unit resent), the right picture at 29-30 FPS (V5 with the same fault: a black screen);
+  `pair=1500,dup=30` - the right picture at 30 FPS; its BAD_OP / DATA_OVERRUN lines are units out of step being
+  decoded, each dropped at its CHECK (UNIT_WRONG): nothing of them written. (A first run also showed 60
+  WORD_WHILE_BUSY: ares checked "busy" before seeing that an injected repeat of a GO was a repeat - an ares fault,
+  fixed.)
+- **ares, `ARES_EDP_USB=period=3000,len=2048,at=0x1ff800`** (a USB read of chip 0 every 3 s, as DraculaX's kit did):
+  **OutRun froze** in the attract mode (the frame count stopped at 0x051F, the music went on) after 1,656 console reads
+  got the MCU's word. The same freeze DraculaX CD32X had on the console: the rule below is not optional.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
