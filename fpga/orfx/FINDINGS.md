@@ -1,0 +1,111 @@
+# fpga/orfx – findings (for the next AI: read this before touching the renderer core)
+
+The log of what was found while making OutRun CD32X's FPGA renderer, newest last. What the core is and its files:
+[README.md](README.md). The definition of what it draws: [model/orfx.h](model/orfx.h), [model/orfx.c](model/orfx.c).
+
+## Why a renderer core (11 Nov 2026)
+
+- The game on the SH2s alone, on the owner's console (USB runs 1-2, the debug core `fpga/ordbg`): **6 FPS**. A
+  race frame is 118 ms of drawing (sprites 78 ms, tiles 32, road 13) and 17-18 ms of game logic. Even a perfect
+  split over both SH2s cannot reach 30 FPS: the SH2s read the graphics off the cart at ~340 ns a word.
+- So the FPGA draws the whole picture (Cannonball's `video.cpp` order: road background, tile layers 1 and 0, road,
+  sprites priority 3, text) a line at a time into its SRAM, as 8-bit 32X palette slots; the master SH2 runs the
+  game and sends each frame's video state; the slave copies the finished picture into the frame buffer.
+- The owner's rule, said plainly after the debug core alone was delivered: when the FPGA is asked for, it is for
+  the speed. A debug core is a tool, not the deliverable.
+
+## The model and the PC bench
+
+- `port/orfx/fx_host` (the game from OUTRUN.PAK with a scripted pad) runs the SH2's sender, feeds the C model and
+  compares its 13-bit pixels with Cannonball's own renderer: **3,600 frames, every pixel equal**.
+- Workload (the worst frame of 3,600): sprite words 25K, sprite nibbles 203K, sprite pixels 81K, tile words 19K,
+  road words 18K. Stream: 1,375 words a frame on average; the first frame 42K (all of tile RAM); a stage change
+  ~39K.
+- Cannonball keeps the last frame where no layer draws; the core starts each line at 0. No frame of the 3,600
+  showed the difference.
+
+## The RTL
+
+- Rules that held (from README-FPGA-FINDINGS, Rayman CD32X, Metal Slug CD32X): the console always wins a memory
+  (from the pins, at once); an engine access the console overlapped is done again; answers come from the pins
+  (a multiplexer, or block RAM addressed by them); commands are reads.
+- **Every block RAM's read address combinational from the current state** (data in the next state). A first draft
+  set the addresses in registers: two clocks of latency, wrong data. Fixed before any test; noted because it is
+  the easy mistake.
+- **Quartus is the judge of names declared after use**: Verilator accepted a multiplexer that used signals declared
+  further down; Quartus would not. The console's answer multiplexer is at the end of `orfx_core.sv` for that.
+- **Block RAM**: the EP4CE15 has 56 M9K. krikzz's base takes ~14, the debug recorder 8 (its 64-bit rings use 2
+  each). The first build needed 57 (Quartus: "needs more than 56 RAM locations"). The 8K pixel->slot table (8 M9K)
+  went: every pixel's colour goes through the colour hash, which gives the same slot. Now 324,032 bits (63 %).
+  Count M9K by shape, not bits: 4096 x 15 is 8 M9K, 32 x 64 is 2.
+- Speed (Verilator, the attract mode, 51 frames): first draft 29 ms a frame. Then: a frame's sprite list built
+  once (during the table clear) instead of scanning 128 entries a line; the next sprite word fetched while the
+  current one is drawn; each tile row's 41 map words cached (they repeat 8 lines): **19 ms**. Merging the nibble
+  step into the pixel clock gained 0.5 ms (the sprite fetch is the limit: 14 clocks a 32-bit word, 5 + 2 a read).
+  Over 1,500 frames with the race: 13.7 ms average, 26 ms worst.
+- Verilator bench (`sim/`): the PC bench's stream through the console's pins (reads 17 clocks, /OE held across
+  back-to-back reads), the console reading the shown picture while the core draws, the data taken 40/60/80 ns
+  into a read, the PSRAM giving garbage unless the address was steady 4 clocks. Every picture checked.
+- Quartus 25.1 Lite (owner's PC): V4 core 7,970 LEs, worst hold slack 0.114 ns; V5 core 8,429 LEs, 0.146 ns.
+
+## The console (Mega EverDrive PRO, USB from Linux; the reports are or_runN_out.zip)
+
+- **Run 4 (V4 disc, core 603205ec, 11 Nov 17:30):** the core came up, the game found it (`4B60` at 24.2 s) and
+  the FPGA drew the first **56 frames at ~15-20 FPS** (frame marks 47-67 ms apart; the SH2s alone: 166 ms). At
+  28.9 s the core stayed busy past the game's 0.5 s timeout: `4B6E`, the SH2s took over at 6 FPS. Nothing in
+  that run says why.
+- **What the console's bus does** (the debug core's trail, runs 1-4): reads are ~17 clocks (340 ns) apart in cache
+  line bursts, /OE held low across them; and **the address bus shows other addresses for ~2 clocks (40 ns) now
+  and then** (`R w7 3F10xx ... -2 clk` in the trail, between words of one cache line). A detector that takes an
+  address steady 2 clocks sees those as reads. ares has none of this.
+- The likely failure of run 4 (not proven): a command word taken twice or a stray address taken as a command
+  word: the stream goes out of step, data is read as commands, a GO is lost or garbage reaches the sprite RAM, and
+  a garbage sprite can read 65,536 words a line for 256 lines - seconds of drawing. ares with words dropped on
+  purpose (below) shows the out-of-step half of this at once.
+- **V5** (the answer): commands taken only after the address was steady 4 clocks (80 ns); a 0-3 count in A18-A17
+  (the command window moved to 0x300000, 512 KB): a word read twice is dropped, a gap counted; the core's state
+  words (status +0x10-0x1F) posted to the debug core when it stops (`4BF0` and the words after it); the repeats
+  and gaps reported every second. Verilator with repeats and 40 ns glitches injected: 1,500 frames exact, 40,692
+  repeats dropped, no gap.
+- **Run 5 (V5 disc, core e3352ae4, 11 Nov 18:14): the core never came up.** For 2 minutes the MCU's reads of the
+  mapper (edlink memrd 0x1830000) were all zero (run 4: the debug core's ID after ~5 s). The build was clean, the
+  files the right ones, the size fine (DraculaX's cores of ~290 KB load). **The screen was black**: the console did
+  not reach the launcher - the FPGA was running no working design (neither the core nor krikzz's mapper). Open:
+  run 4's kit again decides between "the V5 core does not start / stops the bus" and "the cart was in a bad state".
+
+## ares: traps and faults (ares_android, `fpga/orfx/ares-orfx-model.patch`; the board's `orfx/orfx_board.h`)
+
+ares answers every read at once and has no address glitches: **a green ares run is never a console pass**. So the
+model traps what the real core would get wrong, and can inject the console's kinds of faults:
+
+```
+ARES_ORFX_TRAP=log|stop|off        (log: "[orfx trap] CODE frame N t=..: what", a summary at the end;
+                                    stop: the first fatal trap ends the run with exit code 77)
+ARES_ORFX_FAULT=dup=N,gap=N,slow=K,hang=F
+```
+
+| trap | fatal | |
+|---|---|---|
+| WORD_WHILE_BUSY | yes | a command word while the core draws (the real core queues 1024 and applies them after the frame; the model would at once) |
+| SEQ_GAP | yes | a word lost on the bus (its count skips) |
+| SEQ_DUP | | a word read twice (dropped, counted) |
+| NOT_ON | yes | a command word before the key (after a console reset the core is off) |
+| BAD_OP / DATA_OVERRUN | yes | an unknown command, DATA with nothing selected, DATA past the end of a memory |
+| SHOW_DRAWING / READ_DRAWING | yes | the buffer being drawn shown or read |
+| SLOW / STUCK | / yes | a frame over 33 ms / over 500 ms of core time |
+| RUNAWAY | yes | a sprite line over 1024 words (garbage sprite data) |
+| SLOTS | | more than 253 colours in a frame |
+| ROM1_READ | yes | the console read banks 16-30 while the core is on (it takes the core's PSRAM) |
+
+Checked (V5, 11 Nov): no faults - no trap; `gap=400` - SEQ_GAP at once, then WORD_WHILE_BUSY, BAD_OP,
+DATA_OVERRUN, SHOW_DRAWING, READ_DRAWING: **the game does not notice a lost word and goes on with a wrong
+stream** (a lost word needs the game to resend: still to do); `hang=100` - the game waits 2 s, posts `4B6E`, the
+SH2s draw.
+
+## To do (in order)
+
+1. Run 5: why the V5 core does not start (the owner's screen; run 4's kit again).
+2. Recovery from a lost word: the game reads the gap count after each frame and, on a gap, marks every memory
+   dirty and resends (the core then needs a resync command that empties its queue).
+3. A guard in the core against garbage sprites (a cap on words a sprite line, the same in the model).
+4. Speed: the sprite fetch (14 clocks a word) is the limit; fill the background only on solid lines.

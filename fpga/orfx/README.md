@@ -10,7 +10,8 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 | `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
 | `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
 | `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
-| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`) |
+| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults |
+| [FINDINGS.md](FINDINGS.md) | **what was found, the console runs, the traps: read it first** |
 
 ## Checked (11 Nov 2026)
 
