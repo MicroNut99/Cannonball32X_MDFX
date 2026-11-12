@@ -4,7 +4,7 @@
 #   twice a second, stops on a stall or after a time, dumps the core's 4 KB, and zips everything for Claude.
 #
 #   ./or_usb.sh [seconds] [run name]      default 120 s, name run1  ->  or_<name>_out.zip
-#   ./or_usb.sh read [run name]           no start: poll 20 s and dump (the game already running, or hung)
+#   ./or_usb.sh read [run name] [seconds] no start, no reload: poll (20 s) and dump - the game already running, or hung
 #
 # Needs: mono (sudo apt install mono-runtime), python3, zip; edlink.exe, the launcher and mega-pro.rbf beside this
 # script. The console ON and at the EverDrive's file list, the disc in the Sega CD, the USB cable in.
@@ -36,7 +36,7 @@ if [ "$SECS" != read ]; then
   echo "$OUT"
   echo "$OUT" | grep -qi 'ok' || { say "*** edlink did not say ok after run: nothing started (see $LOG)"; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 1; }
 else
-  SECS=20
+  SECS="${3:-20}"
 fi
 
 [ $HAVECORE = 1 ] || { say "started without the core. Done."; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 0; }
