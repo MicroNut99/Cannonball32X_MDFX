@@ -226,6 +226,8 @@ Checked:
   every fault (375 run-length), the line table read through the console, 0 SRAM pin traps; ares shows it through the
   32X's own run length mode: the right picture, "wait copy" 0.
 - An old core with the V8 disc: status bit 3 is 0, the game asks for plain pictures as before.
+- Kit 11's core (a18b59fc, built 12 Nov 03:10): 9,529 LEs, 342,976 memory bits, worst hold slack 0.122 ns, no
+  setup slack negative. Not yet run on the console.
 
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
