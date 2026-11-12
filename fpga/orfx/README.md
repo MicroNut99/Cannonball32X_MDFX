@@ -1,0 +1,23 @@
+# fpga/orfx – OutRun CD32X's renderer core for the Mega EverDrive PRO
+
+The FPGA draws OutRun's whole picture; the SH2s run the game and copy the finished picture. On the SH2s alone the
+game drew at 6 FPS on the console (118 ms of drawing a frame).
+
+| | |
+|---|---|
+| `model/orfx.h`, `orfx.c` | the definition: the command stream, the cart windows, the picture a line at a time (road, tiles, road, sprites, text, as Cannonball's video.cpp), the 32X palette slots |
+| `../../port/orfx/` | the SH2's sender (dirty marks, diffs) and `fx_host`: the PC bench (the model against Cannonball's renderer) |
+| `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
+| `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
+| `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
+| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`) |
+
+## Checked (11 Nov 2026)
+
+- PC: the model equals Cannonball's own renderer, every pixel of 3,600 frames (attract mode and a race).
+- ares (V4, the model): 30 FPS in the race (the SH2s drawing: 6-8).
+- Verilator (the core): 1,500 frames (attract mode and the race) equal to the model with the console reading the
+  picture while it draws, the console taking its data at 60 and 80 ns: 13.7 ms a frame on average, 26 ms at worst.
+- Quartus 25.1std Lite: 7,970 LEs (52 %), 324,032 memory bits, every slack positive (worst setup 2.875 ns, hold
+  0.114 ns); rbf md5 `603205ec18dc791354b9a33be5928972`.
+- **Not yet: the console.**
