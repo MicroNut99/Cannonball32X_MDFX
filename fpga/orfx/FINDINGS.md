@@ -127,6 +127,9 @@ Checked:
   broken anyway.
 - **Verilator** (the RTL, the same stream unit by unit, the verdict read through the console's pins): lost words,
   lost pairs, reads seen twice, 40 ns address glitches, sampled at 40/60/80 ns: every picture equal to the model.
+  The long run (1,500 frames, the race included, all four faults at once): **every picture equal**; 1,491 words
+  lost on purpose, 47,655 reads seen twice dropped, 972 units wrong and 1,057 sent again; the core 13.7 ms a frame
+  on average, 25.8 ms the worst.
 
 - **ares** (V6 disc, 4,800 frames each, 11 Nov): no faults - no trap, 29-30 FPS, the right picture; `gap=2000` -
   only SEQ_GAP (1,804, each unit resent), the right picture at 29-30 FPS (V5 with the same fault: a black screen);
