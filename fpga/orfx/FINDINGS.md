@@ -115,6 +115,14 @@ DATA_OVERRUN, SHOW_DRAWING, READ_DRAWING: **the game does not notice a lost word
 stream** (a lost word needs the game to resend: still to do); `hang=100` - the game waits 2 s, posts `4B6E`, the
 SH2s draw.
 
+## Getting files to the owner's PC (the device bridge)
+
+- A copy to the PC (device_commit_files) can report "written" and still leave the old file when the staged path
+  was used before: **stage each new version under a new name, and check its md5 on the PC afterwards - never in
+  the same parallel batch as the copy** (a check sent beside the copy ran before it). Found on 11 Nov when the old
+  orfx_core.sv was still on S: after a "written".
+- The disc (~225 MB) goes in 25 MB pieces to `_to_delete\parts_vN` and is joined there with cat; its md5 checked.
+
 ## To do (in order)
 
 1. Run 7 (kit 7: the same V5 disc, the core with registers 80-95): where the picture is lost.
