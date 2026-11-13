@@ -2521,3 +2521,70 @@ index 275d7d1..327e13e 100644
 -- 
 2.43.0
 
+From 373dd08af26c74d554ce1a357e5338e0d6647510 Mon Sep 17 00:00:00 2001
+From: MicroNut99 <317976051+MicroNut99@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 12:34:05 -0800
+Subject: [PATCH] ARES_PCM_LOG=1: every Mega CD PCM channel switched on; orfx:
+ a SUM to an older core is a NOP, not a trap
+
+OutRun CD32X: no effects on the console (13 Nov) - the log shows the game asking for them and the chip switched on
+in ares. OutRun's V14 asks an unknown core for a SUM to see which kit answers.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01GSJdoPgGakRdHrBupxApCY
+---
+ ares/md/cartridge/board/orfx/orfx_board.h |  6 +++---
+ ares/md/mcd/pcm.cpp                       | 10 ++++++++++
+ 2 files changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/ares/md/cartridge/board/orfx/orfx_board.h b/ares/md/cartridge/board/orfx/orfx_board.h
+index 327e13e..d803a6a 100644
+--- a/ares/md/cartridge/board/orfx/orfx_board.h
++++ b/ares/md/cartridge/board/orfx/orfx_board.h
+@@ -30,8 +30,8 @@
+ //      gfx=1   one bit of the core's copy of the graphics is wrong from the start (its PSRAM): a V11 disc compares
+ //              the core's sum with its own before the first picture (GFX <the core's>/<the game's>)
+ //
+-//  ARES_ORFX_KIT   = 12: the core as kit 12 had it - no SUM (status bit 6 clear, words 16-18 zero; a SUM word is a
+-//                    BAD_OP trap: a game must not send one to a core that does not say it can); 11: nor the
++//  ARES_ORFX_KIT   = 12: the core as kit 12 had it - no SUM (status bit 6 clear, words 16-18 zero: a SUM asked for
++//                    is not seen to be made); 11: nor the
+ //                    picture's sum (bit 5); 10: nor run-length pictures (bit 3) - what a disc meets when an old
+ //                    mega-pro.rbf is still on the SD card (OutRun's console run of 13 Nov: PL35840, no K)
+ //
+@@ -235,7 +235,7 @@ struct OrFx {
+       u16 w = a ^ (u16)(f->q_key + ORFX_KEY_STEP);
+       if(!f->data_left && f->sel_m >= -1) {
+         u32 op = w >> 12;
+-        if(op > 7 || (op == 7 && t.kit < 13)) t.trap(OrFxTraps::BAD_OP, f->frames, us, "command %04x", w);
++        if(op > 7) t.trap(OrFxTraps::BAD_OP, f->frames, us, "command %04x", w);   //(a SUM to an older core: nothing happens there - its RTL takes the word as a NOP; OutRun's V14 asks once to see which core answers)
+         if(op == 7 && (w & 0xfff) > ORFX_SUM_GFX) t.trap(OrFxTraps::BAD_OP, f->frames, us, "SUM of memory %u", w & 0xfff);
+         if(op == 1 && (w & 7) > 5) t.trap(OrFxTraps::BAD_OP, f->frames, us, "SELECT of memory %u", w & 7);
+         if(op == 2) {
+diff --git a/ares/md/mcd/pcm.cpp b/ares/md/mcd/pcm.cpp
+index 18325ce..1ee80ac 100644
+--- a/ares/md/mcd/pcm.cpp
++++ b/ares/md/mcd/pcm.cpp
+@@ -110,9 +110,19 @@ auto MCD::PCM::write(n13 address, n8 data) -> void {
+   } break;
+ 
+   case 0x8: {  //ONOFF
++    //ARES_PCM_LOG=1: every channel switched on, with its start page, step and envelope (is a game's effect asked
++    //for at all? - OutRun CD32X's console run of 13 Nov had no effects)
++    static const bool pcmLog = getenv("ARES_PCM_LOG") != nullptr;
++    static u32 pcmOn = 0;
++    u32 ch = 0;
+     for(auto& channel : channels) {
++      bool was = channel.enable;
+       channel.enable = !(data & 1); data >>= 1;
+       if(!channel.enable) channel.address = channel.start << 8 << 11;
++      if(pcmLog && channel.enable && !was && pcmOn++ < 200)
++        fprintf(stderr, "[pcm] channel %u on: start page %02x, step %04x, envelope %u, pan %02x, sound %s\n",
++                ch, (u32)channel.start, (u32)channel.step, (u32)channel.envelope, (u32)channel.pan, io.enable ? "on" : "OFF");
++      ch++;
+     }
+   } break;
+ 
+-- 
+2.43.0
+
