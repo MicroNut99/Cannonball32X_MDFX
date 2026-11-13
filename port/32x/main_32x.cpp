@@ -1057,7 +1057,17 @@ static void musicService()                  /* after each tick: one CD command a
 #define CD_CMD_BRAM_PUT       58            /* COMM2 = word, COMM8 = its value */
 #define CD_CMD_BRAM_SAVE      59            /* COMM12 = 1: written */
 enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY = SV_SCORES * 7 + 2, SV_WORDS = 3 + SV_PAY + 2 };
-enum { SV_NONE, SV_READ, SV_NOFILE, SV_WRITTEN, SV_REFUSED, SV_NOANSWER };
+enum { SV_NONE, SV_READ, SV_NOFILE, SV_WRITTEN, SV_REFUSED, SV_NOANSWER, SV_SD_READ, SV_SD_NONE, SV_SD_WRITTEN, SV_SD_FAILED };
+/* V15: on the Mega EverDrive PRO the record goes to the EverDrive's SD card instead - its battery RAM (bank 31),
+   which its OS keeps as MEGA/gamedata/<the launcher's name>/bram.srm when the game goes back to the menu. The
+   CD32X-BootCamp's sdcard/ kit: its two commands in the build's copy of the stack (74 the Sub-CPU's buffer -> a
+   4 KB piece of the bank, read back and compared; 75 a piece -> the buffer, 0x8000 = only ask whether the bank is
+   there), the launcher built with EDCD_SAVE=1 (edcd/build_edcd.sh). The record is the same 147 words, in piece 0.
+   The 68000 copies with RV = 1: the slave is parked in SDRAM and the master waits there (parkSlave, cdCmdRV - as
+   for the pack's chunks). No bank (an older launcher, a disc boot): the Sega CD's backup RAM as before. */
+#define CD_CMD_SD_OUT         74
+#define CD_CMD_SD_IN          75
+static int      gSaveSd = -1;               /* the EverDrive's save bank: -1 not asked, 0 no, 1 there */
 static int      gSaveState = SV_NONE;       /* what happened last (the options window shows it) */
 static uint16_t gSaveLast[SV_PAY];          /* the payload as last read, written, or as the game started */
 #if CB_MENU && (CB_MUSIC || CB_SFX)
@@ -1119,6 +1129,31 @@ static void svDone(int state)
     CD_STATE(0x4B10);
 }
 
+#if CB_EDCD
+static bool svSdThere()
+{
+    if (gSaveSd < 0)
+    {
+        MARS_SYS_COMM2 = 0x8000;            /* only ask: no copy, no park */
+        CD_COMM12_16 = 0;
+        gSaveSd = (svCmd(CD_CMD_SD_IN) && (CD_COMM12_16 & 0x200)) ? 1 : 0;
+    }
+    return gSaveSd == 1;
+}
+static bool svSdCopy(uint16_t cmd)          /* piece 0 <-> the Sub-CPU's buffer: both SH2s off the cart */
+{
+    MARS_SYS_COMM2 = 0;
+    CD_COMM12_16 = 0;
+    if (!parkSlave()) return false;
+    cdCmdRV(cmd);
+    MARS_SYS_COMM4 = 0;
+    return MARS_SYS_COMM0 == 0 && CD_COMM12_16 == 0x201;
+}
+#else
+static bool svSdThere() { return false; }
+static bool svSdCopy(uint16_t) { return false; }
+#endif
+
 void cb_load_scores()                       /* (the default table is in ohiscore already) */
 {
     static bool asked = false;
@@ -1126,9 +1161,17 @@ void cb_load_scores()                       /* (the default table is in ohiscore
     asked = true;
     uint16_t w[SV_WORDS];
     svPack(gSaveLast);                      /* the arcade's table and the first settings: nothing to write yet */
+    const bool sd = svSdThere();
+    if (sd)
+    {
+        if (!svSdCopy(CD_CMD_SD_IN)) { svDone(SV_SD_FAILED); return; }
+    }
+    else
+    {
     CD_COMM12_16 = 0;
     if (!svCmd(CD_CMD_BRAM_LOAD)) { svDone(SV_NOANSWER); return; }
     if (CD_COMM12_16 != 1) { svDone(SV_NOFILE); return; }
+    }
     for (int i = 0; i < SV_WORDS; i++)
     {
         MARS_SYS_COMM2 = (uint16_t)i;
@@ -1137,10 +1180,10 @@ void cb_load_scores()                       /* (the default table is in ohiscore
     }
     const uint32_t h = svHash(w + 3, SV_PAY);
     if (w[0] != 0x4F52 || w[1] != 0x5331 || w[2] != SV_PAY ||
-        w[3 + SV_PAY] != (uint16_t)(h >> 16) || w[4 + SV_PAY] != (uint16_t)h) { svDone(SV_NOFILE); return; }
+        w[3 + SV_PAY] != (uint16_t)(h >> 16) || w[4 + SV_PAY] != (uint16_t)h) { svDone(sd ? SV_SD_NONE : SV_NOFILE); return; }
     memcpy(gSaveLast, w + 3, sizeof gSaveLast);
     svUnpack(gSaveLast);
-    svDone(SV_READ);
+    svDone(sd ? SV_SD_READ : SV_READ);
 }
 
 void cb_save_scores()
@@ -1156,6 +1199,13 @@ void cb_save_scores()
         MARS_SYS_COMM2 = (uint16_t)i;
         MARS_SYS_COMM8 = w[i];
         if (!svCmd(CD_CMD_BRAM_PUT)) { svDone(SV_NOANSWER); return; }
+    }
+    if (svSdThere())
+    {
+        if (!svSdCopy(CD_CMD_SD_OUT)) { svDone(SV_SD_FAILED); return; }     /* (written, read back, compared) */
+        memcpy(gSaveLast, w + 3, sizeof gSaveLast);
+        svDone(SV_SD_WRITTEN);
+        return;
     }
     CD_COMM12_16 = 0;
     if (!svCmd(CD_CMD_BRAM_SAVE)) { svDone(SV_NOANSWER); return; }
@@ -1241,9 +1291,11 @@ static void optionsMenu()
                 if (sel == TIME || sel == TRAFFIC) menuLine(19, 1, "FROM THE NEXT STAGE ON");
 #if CB_SAVE
                 {   /* the scores and these settings in the Sega CD's backup RAM: what happened last */
-                    static const char* const kSave[6] = { "", "SCORES+SETTINGS: READ FROM SEGA CD RAM",
+                    static const char* const kSave[10] = { "", "SCORES+SETTINGS: READ FROM SEGA CD RAM",
                         "SCORES+SETTINGS: NONE KEPT YET", "SCORES+SETTINGS: KEPT IN SEGA CD RAM",
-                        "NOT KEPT: THE SEGA CD'S RAM SAID NO", "NOT KEPT: THE SEGA CD DID NOT ANSWER" };
+                        "NOT KEPT: THE SEGA CD'S RAM SAID NO", "NOT KEPT: THE SEGA CD DID NOT ANSWER",
+                        "SCORES+SETTINGS: READ FROM THE SD CARD", "SD CARD: NO SCORES KEPT YET",
+                        "KEPT: ON THE SD CARD AT THE ED MENU", "NOT KEPT: THE SD CARD COPY FAILED" };
                     menuLine(20, 1, kSave[gSaveState]);
                 }
 #endif

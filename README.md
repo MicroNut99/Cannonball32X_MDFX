@@ -91,7 +91,7 @@ plays two minutes, writes a picture every 2 s into the folder and prints the col
 | M2 | Picture: road, tiles, sprites drawn into the 32X frame buffer (done: first version) | what it looks like, frames per second |
 | M3 | Drawing split over both SH2s (done: first version) | speed |
 | M4 | Sound: CD music (Magical Sound Shower etc.), PCM effects (done on the EverDrive build) | – |
-| M5 | Pad, menus (done: the options window, music in the attract mode), high scores and settings kept (V12: the Sega CD's backup RAM, not the cart - the shared cart's save pieces all have owners) | a playable disc |
+| M5 | Pad, menus (done: the options window, music in the attract mode), high scores and settings kept (V12: the Sega CD's backup RAM; V15 on the EverDrive: its battery RAM, which its menu keeps on the SD card as `MEGA/gamedata/EDCD_OUTRUN/bram.srm`) | a playable disc |
 | M6 | The EverDrive PRO's FPGA draws the picture (`fpga/orfx`; done: run 10 on the console) | 30 FPS |
 
 ### What was found so far (trial compile with the SH2 compiler)

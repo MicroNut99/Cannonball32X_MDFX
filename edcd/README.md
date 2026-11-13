@@ -7,7 +7,9 @@ SD card into its memory at every start and nothing big is read from the CD.
 ```bash
 cd /mnt/s/KoboPort/sega-toolchain-12.1/sega/CannonballCD32X
 bash edcd/build_edcd.sh                          # ROMs from ./outrun, the BootCamp from ../CD32X-BootCamp
-NAME=OR_CD32X_EDCD14_V2 bash edcd/build_edcd.sh  # the next build: a new name (the EverDrive keeps saves per name)
+NAME=OR_CD32X_EDCD14_V2 bash edcd/build_edcd.sh  # the next build: a new disc name. The launcher is also written as
+                                                 # disc/EDCD_OUTRUN.32X: put that one on the SD card, the EverDrive keeps
+                                                 # the save per launcher name (MEGA/gamedata/EDCD_OUTRUN/bram.srm)
 ```
 
 | makes (disc/) | |

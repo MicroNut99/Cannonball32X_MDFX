@@ -478,6 +478,34 @@ an instruction or two before the read, the interrupt had not counted it yet and 
 one wait came out negative. `now()` now reads the timer's overflow flag with the count. Numbers only - nothing in
 the game uses that clock - but a wrong number on the instrument is a wrong finding waiting to be made.
 
+## V15: the scores and the settings on the EverDrive's SD card (13 Nov, at the owner's request)
+
+The game never writes the card. It writes the cart's battery RAM (bank 31), and the EverDrive's menu keeps
+that RAM on the card as `MEGA/gamedata/EDCD_OUTRUN/bram.srm` (the folder is the launcher's file name), when
+the game is left for the menu. Three conditions, all in the build now:
+
+| What | Where |
+|---|---|
+| The launcher's header declares save RAM (`RA` at 0x1B0) | `edcd/build_edcd.sh`: `EDCD_SAVE=1` |
+| The Sub-CPU has the bank-31 commands 74 (out) / 75 (in) | the BootCamp's `sdcard/` kit, merged into the build's copy of the stack (`merge_sdsave.py`, `SDSAVE=1`); `stack/` itself untouched |
+| The launcher's name is the same for every version | `disc/EDCD_OUTRUN.32X` (the same bytes as `EDCD_<NAME>.32X`) |
+
+The game (`port/32x/main_32x.cpp`): the 147-word record of V12, unchanged. At start-up it asks 75 with
+COMM2 = 0x8000 ("is the bank there?"). Yes: load = 75 (piece 0 -> the Sub-CPU's buffer) then 147 x 57;
+save = 147 x 58 then 74 (buffer -> piece 0, read back by the 68000, COMM12 = 0x201). No (4 MB cart, 16MB-PCB):
+the Sega CD's backup RAM as in V12. During 74 / 75 the slave is parked (COMM4 0x7A60) and the master waits in
+SDRAM: an SH2 cart read with RV = 1 returns garbage on the EverDrive. Options window, row 20:
+`SCORES+SETTINGS: READ FROM THE SD CARD`, `SD CARD: NO SCORES KEPT YET`, `KEPT: ON THE SD CARD AT THE ED MENU`,
+`NOT KEPT: THE SD CARD COPY FAILED`.
+
+Bank 31 is not the core's: krikzz's `map_ssf.sv` sends bank 31 to `bram` (`mem_ce` 2), the orfx core owns
+rom1 (banks 16-30) and the SRAM. ares's ROM1_READ trap fired on bank 31; that was the model's mistake, fixed.
+
+Checked in ares only (kit 13 model, console timing): a setting changed -> `KEPT: ON THE SD CARD AT THE ED MENU`;
+power off and on with the same cart RAM -> `READ FROM THE SD CARD`, the setting is back; 30 FPS, `K`, no traps.
+Not checked: the console, and the EverDrive's menu writing `bram.srm`. Console test: change a setting, reset
+to the EverDrive menu, power off, start again; then `MEGA/gamedata/EDCD_OUTRUN/bram.srm` has a new date.
+
 ## Run 12 (13 Nov, the owner's videos and photos): the V12 disc ran on an old core -> V13 says so
 
 The owner built kit 13 (09:54, `1e851f9d`, 238,815 bytes; 9,887 LEs, worst setup slack 2.898 ns, worst hold

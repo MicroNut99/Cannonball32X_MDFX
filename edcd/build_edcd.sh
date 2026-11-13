@@ -93,16 +93,21 @@ cp "$HERE/OUTRUN.PAK" "$G/cd/OUTRUN.PAK"
 if [ "$CB_MUSIC" = 1 ]; then mkdir -p "$G/music"; cp "$HERE"/music/Track0[2-6].wav "$G/music/"; fi
 if [ "$CB_SFX" = 1 ]; then cp "$HERE/build/sfx/SFX01.BIN" "$G/cd/SFX01.BIN"; fi
 python3 -c "from PIL import Image; Image.open('$HERE/splash.jpg').convert('RGB').save('$G/splash.png')"
+# V15: saves on the EverDrive's SD card - the BootCamp's sdcard/ kit: its two commands (74, 75) merged into this
+# copy of the stack (the BootCamp itself is not touched), built with SDSAVE=1; the launcher with EDCD_SAVE=1
+if [ "${SDSAVE:-1}" = 1 ]; then python3 "$BC/sdcard/subcpu/merge_sdsave.py" "$T" "$BC" > "$HERE/build/edcd/merge_sdsave.log" || { cat "$HERE/build/edcd/merge_sdsave.log"; echo "*** merge_sdsave.py stopped"; exit 1; }; fi
 printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
 
 echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"
-( cd "$T" && GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
+( cd "$T" && if [ "${SDSAVE:-1}" = 1 ]; then export SDSAVE=1 EDCD_SAVE=1; fi; GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
   || { tail -30 "$HERE/build/edcd/bootcamp_build.log"; echo "*** the BootCamp build stopped"; exit 1; }
 mkdir -p "$HERE/disc"
 cp "$T/disc/$NAME.cue" "$T/disc/$NAME.bin" "$HERE/disc/"
 
 echo "==> 5. EDCD_$NAME.32X: packed with OUTRUN.PAK ($MB MB)"
 python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB"
+# the save's folder on the SD card is the launcher's file name: one name for every version, or each has its own save
+if [ "${SDSAVE:-1}" = 1 ]; then cp "$HERE/disc/EDCD_$NAME.32X" "$HERE/disc/EDCD_OUTRUN.32X"; fi
 python3 "$BC/tools/check_boot.py" > /dev/null || { echo "*** the BootCamp's stack changed during the build"; exit 1; }
 ( cd "$HERE/disc" && md5sum "$NAME.cue" "$NAME.bin" "EDCD_$NAME.32X" ) | tee "$HERE/disc/$NAME.md5"
 echo "    (BootCamp $BC_REV; the program $(md5sum < "$HERE/port/32x/Cannonball.32x" | cut -c1-8))"
