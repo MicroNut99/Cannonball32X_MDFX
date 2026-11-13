@@ -48,4 +48,7 @@ SUM (status bit 6): V11 then asks for none and shows no mark; a V10 disc runs on
 **Run 12 (13 Nov): the V12 disc ran on the console with a kit 10 core** - the old mega-pro.rbf was still on the SD
 card (the status rows: `PL35840`, no `K`). From **V13** the upper row says `OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF`
 every other second when the core is older than the disc, and the lower row ends in `K`, `!` or `-`. Kit 12 and
-kit 13 have still not run on the console.
+kit 13 have still not run on the console. **V14**: the message is `LOADED FPGA CORE IS OLD: KIT 1<n>, WANT 13`;
+the kit is also found by asking for a SUM; and a picture from a core without sums is read twice, line by line,
+by the game itself (clean on any core, slower on an old one). The stray words of run 12 measured frame by
+frame: FINDINGS, "Run 12".

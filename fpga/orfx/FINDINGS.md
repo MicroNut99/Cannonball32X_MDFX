@@ -495,10 +495,43 @@ was still the one of run 11. Neither kit 12 nor kit 13 has run on the console ye
 same two rows to the character, grey block included.
 
 So the stray pixels are run 11's (a kit 10 core's answers follow the pins), `E 0/0` means nothing (a kit 10 core
-gives no sum to compare), and 15-20 FPS is the plain picture's 35,840 words a copy. The stray pixels of these
-videos were **not** mapped to picture addresses one by one as run 11's were (the scenes move, and the close-ups
-show no edge to measure from); the few placed by hand sit near run 11's places (line 202, x 110-124; line 144,
-x 246). They are to be counted again once the right core has run. Nothing new was learned about
+gives no sum to compare), and 15-20 FPS is the plain picture's 35,840 words a copy.
+
+**The stray pixels, frame by frame** (`tools/rows_video.py`: the video with the status rows, frames 380-745; each
+frame registered to game pixels by the rows' own text - the game's font laid over it by ECC, 273 of 366 frames
+at correlation 0.86 - then every word of lines 150-207 compared with the frames two before and two after):
+single 16-bit words wrong for one picture, at **fixed places**:
+
+| line | x | picture word | times in 273 frames |
+|---|---|---|---|
+| 205 | 12, 14 | 0x8026, 0x8027 | 10 |
+| 205 | 28, 30 | 0x802E, 0x802F | seen in the strips and in the wide shot |
+| 205 | 40, 44, 46 | 0x8034, 0x8036, 0x8037 | 22 |
+| 205 | 108, 216 | 0x8056, 0x808C | a few |
+| 202 | 116, 118 | **0x7E7A, 0x7E7B** | 6 |
+| 183 | 44 | **0x7276** | 1 |
+
+The last three are words of run 11's own list. The colours are no neighbour's (white, cyan, pink, orange on
+grey road): data of another access. On line 205 they sit 8 words apart (the 4th long of the slave's 4-long
+read) - the read just before the slave turns to the frame buffer and the master takes the cart. The same fault
+as run 11, measured; it is what kit 12's held answers and the picture's sum are for. The other seven videos are
+close-ups with no edge or row to measure from: looked through, not measured.
+
+**The owner says the SD card holds the new mega-pro.rbf.** What answered on the console had no status bits 3, 5,
+6, which kit 13's RTL has as constants (and the bench reads). Not settled from here which file the EverDrive
+loaded (the launcher is the same file since V8: any older copy of it on the card starts the new disc, with the
+core beside that copy). **V14 does not depend on the answer:**
+- the game asks an unknown core for a SUM all the same: a core that makes it is kit 13 whatever its status said;
+- **a picture from a core without sums is verified by the game itself**: every line copied, read a second time,
+  the two sums compared, the line again when they differ (`E` counts) - twice the reads, a clean picture;
+- the upper row says `LOADED FPGA CORE IS OLD: KIT 1<n>, WANT 13` every other second.
+ares: kit 10 with a wrong word in 20,000 (`pic=20000`): 2,062 given wrong, E 634 -> 745, no speck, 15-16 FPS
+(30 without the second read: the price on an old core); kit 13: `RL .. K`, 30 FPS, as before.
+
+**No effects on the console** (the owner, 13 Nov): only the CD music. ares with `ARES_PCM_LOG=1` (new) shows the
+game asking and the PCM chip switched on - GET READY, the start lights' beeps - so the game's side is there; why
+the console's chip stays silent is open (12 effects were loaded there, run 1). The port has 12 one-shot effects
+(3 voices, beeps, checkpoint, crashes, rebound, coin); the engine, the tyres and the crowd were never in it. Nothing new was learned about
 kit 12 / 13 - except that **ares at the console's timing shows 30 FPS for those plain pictures where the console
 shows 19-20** (W.COPY 0.9 ms against 2.5-5.7): its model of two SH2s on one cart bus is too kind, and its
 "30 FPS" for run-length pictures is not a forecast.

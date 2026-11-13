@@ -578,7 +578,9 @@ static bool     gFxSum = false;
    10 none of them. The console run of 13 Nov had the V12 disc and a kit 10 core still on the SD card (the new
    mega-pro.rbf was built but not the one loaded): plain pictures, no sums, the old blinking pixels - and nothing
    on the screen said so but "PL" and a missing K. An older core than FX_KIT now says so on the upper status row,
-   every other second. */
+   every other second: LOADED FPGA CORE IS OLD: KIT 1<n>, WANT 13.
+   V14: the kit is also found by what the core does (a SUM asked for: made or not), and a picture from a core
+   without sums is verified by a second read of every line (slave_fx_copy). */
 enum { FX_KIT = 13 };
 static int32_t  gFxKit = 0;
 static int32_t  gFxGfx = 0;                 /* the graphics' sum: 0 not asked, 1 right, 2 wrong, 3 the core made none */
@@ -633,6 +635,15 @@ static bool fxInit()                        /* the key; is the core there? then 
     gFxSum = (can & 0x40) != 0;             /* (bit 6: SUM) */
     gFxKit = (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;
     orfx_bind(fx_put, fx_putn, fx_state);
+    if (!gFxSum)                            /* V14: the status says no SUM - ask for one all the same (an older
+                                               core takes the word as nothing). A core that makes the sum is
+                                               kit 13, whatever its status word read as */
+    {
+        uint32_t x;
+        const int r = fx_sum(0, &x);
+        if (r < 0) return false;
+        if (r == 1) { gFxSum = true; gFxRle = true; gFxKit = 13; }
+    }
     if (gFxSum && !fx_gfx_check()) return false;
     orfx_mark_all();                        /* the first frame sends every memory */
     return true;
@@ -734,6 +745,27 @@ FAST static void slave_fx_copy()
         const bool summed = (flags & ORFX_LTF_SUM) != 0;
         const uint32_t want = summed ? (uint32_t)fx_lt2(ORFX_LT_SUM, &reread) << 16 | fx_lt2(ORFX_LT_SUM + 1, &reread) : 0;
         uint32_t sum = 0;
+        if (!summed && kind == 0)
+        {
+            /* V14: a core that gives no sum (kit 11 and before; run 12 was such a core). Its picture words now and
+               then arrive as other words (run 11; run 12's videos: line 205 x 12-46 and 108, line 202 x 116-118,
+               line 183 x 44, a picture long). Each line is copied, then read a second time and added up: the two
+               sums differ -> the line again (E counts those). Twice the reads: slower, but nothing wrong is shown. */
+            for (int y = 0; y < FRAME_HEIGHT; y++)
+            {
+                const volatile uint32_t* sl = src + y * (FRAME_WIDTH / 4);
+                volatile uint32_t* dl = (volatile uint32_t*)(tab + 0x100) + y * (FRAME_WIDTH / 4);
+                uint32_t s1 = fx_copy_words(sl, dl, FRAME_WIDTH / 2);
+                for (int tries = 0; tries < 4; tries++)
+                {
+                    if (fx_sum_words(sl, FRAME_WIDTH / 2) == s1) break;
+                    (*UNCACHED(&gFxPicErr))++;
+                    s1 = fx_copy_words(sl, dl, FRAME_WIDTH / 2);
+                }
+                sum += s1;
+            }
+        }
+        else
         for (int tries = 0; ; tries++)
         {
             sum = fx_copy_words(src, (volatile uint32_t*)(tab + 0x100), words);
@@ -1576,8 +1608,10 @@ int main()
                     fxTrapRow = (trapped || oldCore) && showStatus == 1 && !fxTrapRow;
                     if (fxTrapRow && oldCore)   /* V13: not the core this disc was made for */
                     {
-                        p = putStr(b, "OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF ");
-                        *p++ = (char)('0' + gFxKit % 10); *p = 0;      /* (its kit's last digit: 0, 1, 2) */
+                        p = putStr(b, "LOADED FPGA CORE IS OLD: KIT 1");   /* (which core answered, not which file
+                                                                              is where) */
+                        *p++ = (char)('0' + gFxKit % 10);
+                        p = putStr(p, ", WANT 13"); *p = 0;
                     }
                     else
                     if (fxTrapRow)              /* the sums, every other second after a wrong one */
