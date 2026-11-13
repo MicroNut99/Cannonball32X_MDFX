@@ -574,6 +574,13 @@ static void fx_post_state()                 /* the core's state into the debug c
    The lower status row ends in K while every sum was right, in ! after one that was not: the upper row then shows
    them every other second (GFX <the core's>/<the game's> TILE <pages wrong> P<the last one> L<sums not made>). */
 static bool     gFxSum = false;
+/* V13: which core answered - 13 SUM (status bit 6), 12 the picture's sum (bit 5), 11 run-length pictures (bit 3),
+   10 none of them. The console run of 13 Nov had the V12 disc and a kit 10 core still on the SD card (the new
+   mega-pro.rbf was built but not the one loaded): plain pictures, no sums, the old blinking pixels - and nothing
+   on the screen said so but "PL" and a missing K. An older core than FX_KIT now says so on the upper status row,
+   every other second. */
+enum { FX_KIT = 13 };
+static int32_t  gFxKit = 0;
 static int32_t  gFxGfx = 0;                 /* the graphics' sum: 0 not asked, 1 right, 2 wrong, 3 the core made none */
 static uint32_t gFxGfxCore = 0, gFxGfxWant = 0;
 static uint32_t gFxTileErr = 0, gFxSumLost = 0;
@@ -621,8 +628,10 @@ static bool fxInit()                        /* the key; is the core there? then 
     fx_put(ORFX_SYNC_WORD);
     fx_put(ORFX_OP_LOAD);
     if (!fx_idle(120)) return false;
-    gFxRle = (fx_rd2(2) & 8) != 0;          /* (status bit 3: the core draws run-length pictures) */
-    gFxSum = (fx_rd2(2) & 0x40) != 0;       /* (bit 6: SUM) */
+    const uint16_t can = fx_rd2(2);
+    gFxRle = (can & 8) != 0;                /* (status bit 3: the core draws run-length pictures) */
+    gFxSum = (can & 0x40) != 0;             /* (bit 6: SUM) */
+    gFxKit = (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;
     orfx_bind(fx_put, fx_putn, fx_state);
     if (gFxSum && !fx_gfx_check()) return false;
     orfx_mark_all();                        /* the first frame sends every memory */
@@ -1559,10 +1568,18 @@ int main()
                     p = putStr(p, " FPGA"); p = putDec(p, fxWordsShow, 5);
                     p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
                     p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 5);
-                    if (gFxSum) p = putStr(p, trapped ? " !" : " K");   /* V11: the core's sums (K: all right so far) */
+                    /* V11: the core's sums (K: all right so far; !: one was not); V13: - = a core without them */
+                    p = putStr(p, !gFxSum ? " -" : trapped ? " !" : " K");
                     *p = 0;
                     b = gOvlText[1];
-                    fxTrapRow = trapped && showStatus == 1 && !fxTrapRow;
+                    const bool oldCore = gFxKit < FX_KIT;
+                    fxTrapRow = (trapped || oldCore) && showStatus == 1 && !fxTrapRow;
+                    if (fxTrapRow && oldCore)   /* V13: not the core this disc was made for */
+                    {
+                        p = putStr(b, "OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF ");
+                        *p++ = (char)('0' + gFxKit % 10); *p = 0;      /* (its kit's last digit: 0, 1, 2) */
+                    }
+                    else
                     if (fxTrapRow)              /* the sums, every other second after a wrong one */
                     {
                         p = putStr(b, "GFX ");

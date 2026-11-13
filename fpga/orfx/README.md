@@ -10,7 +10,7 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 | `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
 | `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
 | `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
-| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the eight commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |
+| `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the nine commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |
 | `tools/blink_video.py` | a close-up video of the TV read pixel by pixel: which game pixels change in a still scene (how run 11's wrong words were found) |
 | [FINDINGS.md](FINDINGS.md) | **what was found, the console runs, the traps: read it first** |
 
@@ -44,3 +44,8 @@ and a page of tile RAM every 8th picture (all 16 in 4 s) with the game's copy; a
 status row ends in **`K`** while every sum was right and in **`!`** after a wrong one; the upper row then reads
 `GFX <the core's>/<the game's> TILE <pages> P<the last> L<sums not made>` every other second. A kit 12 core has no
 SUM (status bit 6): V11 then asks for none and shows no mark; a V10 disc runs on kit 13 as on kit 12.
+
+**Run 12 (13 Nov): the V12 disc ran on the console with a kit 10 core** - the old mega-pro.rbf was still on the SD
+card (the status rows: `PL35840`, no `K`). From **V13** the upper row says `OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF`
+every other second when the core is older than the disc, and the lower row ends in `K`, `!` or `-`. Kit 12 and
+kit 13 have still not run on the console.

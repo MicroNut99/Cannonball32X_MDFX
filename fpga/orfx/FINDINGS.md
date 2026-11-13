@@ -478,6 +478,34 @@ an instruction or two before the read, the interrupt had not counted it yet and 
 one wait came out negative. `now()` now reads the timer's overflow flag with the count. Numbers only - nothing in
 the game uses that clock - but a wrong number on the instrument is a wrong finding waiting to be made.
 
+## Run 12 (13 Nov, the owner's videos and photos): the V12 disc ran on an old core -> V13 says so
+
+The owner built kit 13 (09:54, `1e851f9d`, 238,815 bytes; 9,887 LEs, worst setup slack 2.898 ns, worst hold
+0.129 ns), burned V12 and filmed the attract mode and a race: stray pixels as before, 15-20 FPS.
+
+**What the screen says** (every frame of the eight videos where the status rows are in view):
+`SEND .. W.FPGA 0.0 W.COPY 2.5-5.7 E 0/0` over `FPS 19-20 LOGIC 18-20 FPGA .. P0 PL35840` and then a grey block
+where ` K` belongs. `PL` = plain pictures: the core's status has no bit 3. No `K`: no bit 6 (the block is the road
+showing through - the row was 38 characters long). Both bits are constants in kit 11's and kit 13's status
+register, so **the core that answered is kit 10 or older**: the mega-pro.rbf beside the launcher on the SD card
+was still the one of run 11. Neither kit 12 nor kit 13 has run on the console yet.
+
+**Checked:** the V12 disc in ares with `ARES_ORFX_KIT=10` (new: the model's status without bits 3, 5, 6) gives the
+same two rows to the character, grey block included.
+
+So the stray pixels are run 11's (a kit 10 core's answers follow the pins), `E 0/0` means nothing (a kit 10 core
+gives no sum to compare), and 15-20 FPS is the plain picture's 35,840 words a copy. Nothing new was learned about
+kit 12 / 13 - except that **ares at the console's timing shows 30 FPS for those plain pictures where the console
+shows 19-20** (W.COPY 0.9 ms against 2.5-5.7): its model of two SH2s on one cart bus is too kind, and its
+"30 FPS" for run-length pictures is not a forecast.
+
+**What was missing: nothing on the screen named the core.** The game adapts to whatever answers - right for an
+old core on purpose, wrong when the old core is there by mistake. **V13**: the game works out the core's kit from
+what it says it can do (13 SUM, 12 the picture's sum, 11 run-length pictures, 10 none); older than the disc was
+made for -> the upper status row reads `OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF <kit's last digit>` every other
+second, and the lower row ends in `-` (never a gap: `K`, `!` or `-`). ares: `ARES_ORFX_KIT=10`, `=12`, none -
+the message with 0, with 2, no message and `K`.
+
 ## Traps: what catches a fault, in the core, the game, ares and the scripts
 
 | Trap | Where | What it catches | Seen |
@@ -493,6 +521,7 @@ the game uses that clock - but a wrong number on the instrument is a wrong findi
 | late trap | the bench: "TRAP LATE"; the latest answer printed | a picture word later than 260 ns after its address (the console takes it at ~320) | kit 12: 200 ns |
 | **the picture's sum** | the core (line table words 226-227, flags bit 2); the slave SH2 (`slave_fx_copy`); the status line's `E<n>`; debug value NOT DRAWN's high byte | a picture word that arrived wrong: counted, the picture read again (3 times at most) | ares `pic=N` |
 | two reads agreeing | the game (`fx_rd2`, `fx_lt2`, the colours); debug value STATE's high byte | a status, line table or colour word that arrived wrong | ares `st=N` |
+| **the core's kit** (V13) | the game at its start (status bits 3, 5, 6); the status rows: `OLD FPGA CORE ON SD: COPY MEGA-PRO.RBF <n>` every other second, `-` at the end of the lower row | a core older than the disc was made for - an old mega-pro.rbf beside the launcher (run 12: a whole console run spent on kit 10 by mistake) | ares `ARES_ORFX_KIT=10`, `11`, `12` |
 | **the graphics' sum** (kit 13, V11) | the core (`SUM 16`: its PSRAM as it reads it, status words 16-18); the game before the first picture (`fx_gfx_check`, against its own sum of OUTRUN.PAK); the status rows: `!` and `GFX <the core's>/<the game's>` | a word of the core's graphics wrong - loaded wrong, or read wrong by the core (the two sums the same at every start: the contents; changing: the read) | ares `gfx=1` |
 | **tile RAM's sums** (kit 13, V11) | the core (`SUM 0-15`: a page of its SRAM); the game every 8th picture (`fx_sum`, against its own tile RAM when nothing waits to be sent); the status rows: `!` and `TILE <pages> P<the last>` | a word of tile RAM in the SRAM that is not the game's (a stray write, a lost bit): counted, the page sent again | ares `tile=N`; the bench turns a bit over |
 | the verdict | the game (`orfx_frame_done`, unit_flush) | a unit or frame that did not arrive whole: sent again / not drawn; `4B6C` after 32 tries | |
@@ -550,6 +579,8 @@ SH2s draw.
 
 ## To do (in order)
 
+0. **Kit 13's mega-pro.rbf on the SD card** (`disc\mega-pro.rbf`, 238,815 bytes, 13 Nov), beside the launcher, over
+   the old one; then the V12 or V13 disc. The lower status row must read `RL` and end in `K`.
 1. **Kit 12 + the V10 disc on the console**: is the blinking gone, what does `E<n>/<m>` say, the FPS in the race
    (P0 run-length; Y steps the pipe; Z once: the loop's other parts, FLP = the slack). `E` counting with kit 12 = the bus still gives wrong words (the game heals
    them): then the hold is too short or the cause is another. Blinking with E0/0 = the fault is after the read:

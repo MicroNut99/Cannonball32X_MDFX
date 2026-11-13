@@ -2450,3 +2450,74 @@ index 7363b4d..d223d35 100644
 -- 
 2.43.0
 
+From 77569dc9130b4f073632c5bdce064526e1ba6a60 Mon Sep 17 00:00:00 2001
+From: MicroNut99 <317976051+MicroNut99@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 11:35:40 -0800
+Subject: [PATCH] orfx model: ARES_ORFX_KIT=11 and 10 (the core without the
+ picture's sum, without run-length pictures)
+
+OutRun's console run of 13 Nov was the V12 disc on a kit 10 core left on the SD card; ARES_ORFX_KIT=10 gives its
+status rows to the character (PL35840, no K). The V13 disc names an old core on its status row.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01GSJdoPgGakRdHrBupxApCY
+---
+ README-CD32X.md                           |  2 +-
+ ares/md/cartridge/board/orfx/orfx_board.h | 14 +++++++++++---
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/README-CD32X.md b/README-CD32X.md
+index 3998396..3b6381a 100644
+--- a/README-CD32X.md
++++ b/README-CD32X.md
+@@ -133,7 +133,7 @@ a run with no trap and with the faults handled is the least to ask before a cons
+ | ROM1_READ | everdrive-pro.cpp, orfx | the console read banks 16-30 while the core is on (the core's PSRAM: on the console the answer is the core's bus) | yes |
+ | `ARES_ORFX_FAULT=dup=N,gap=N,pair=N,slow=K,hang=F,pic=N,st=N` | orfx | inject: a word in N read twice / lost / two in a row lost (A17 then looks right: only the CHECK's count catches it); the core K times slower; the core hangs after F frames; `pic`: 1 read in N of the picture, its colours or its line table arrives as another word (the console's blinking pixels, OutRun run 11: the V9 disc counts them - `E<n>/<m>` - and reads the picture again); `st`: a status word with a bit wrong (the game reads those until two reads agree). The words given wrong are counted at the end | |
+ | `ARES_ORFX_FAULT=tile=N,gfx=1` | orfx | inject into the memories only the core reads (no check on the bus sees them): `tile`: every N frames one bit of the core's tile RAM turns over; `gfx`: one bit of its copy of the graphics is wrong from the start. OutRun's V11 disc asks the core (kit 13: `SUM`, status bit 6, words 16-18) for the sum of a page of tile RAM every 8th picture and of the graphics before the first one, compares with its own and sends a wrong page again: its lower status row ends in `K`, or in `!` with `GFX <the core's>/<the game's> TILE <pages> P<last>` above every other second. The sums asked are counted at the end | |
+-| `ARES_ORFX_KIT=12` | orfx | the core as kit 12 had it: no SUM (status bit 6 clear; a SUM word is a BAD_OP trap). What a V11 disc meets on a kit 12 rbf: it must send none | |
++| `ARES_ORFX_KIT=12` (`11`, `10`) | orfx | the core as an older kit had it: 12 no SUM (status bit 6 clear; a SUM word is a BAD_OP trap), 11 nor the picture's sum (bit 5), 10 nor run-length pictures (bit 3). What a disc meets when an old mega-pro.rbf is still on the SD card: OutRun's console run of 13 Nov was a V12 disc on a kit 10 core, and `=10` gives its screen to the character (`PL35840`, no `K`); the V13 disc says `OLD FPGA CORE ON SD` | |
+ | `ARES_EDP_USB=period=P,len=L,at=A,chip=C` | everdrive-pro.cpp (any model) | inject a USB read of the cart's memory (edlink memrd): every P ms, L bytes from MCU address A on PSRAM chip C (0: banks 0-15, 1: banks 16-31), ~1 byte a us; a console read of that chip meanwhile gets the word at the MCU's address, as krikzz's mem_ctrl does. `[edp usb]` lines, a count at the end | |
+ | `ARES_32X_TRAP=1` | md/m32x (`m32xTrap`) | an SH2 access to the VDP registers, frame buffer or palette while FM = 0, a 68000 one while FM = 1 (the console makes the SH2 wait there; ares let it through) | |
+ | chip 1 is the engine's | everdrive-pro.cpp (dracx, gotx) | a console read of banks 16-30 once DraculaX's engine is on | |
+diff --git a/ares/md/cartridge/board/orfx/orfx_board.h b/ares/md/cartridge/board/orfx/orfx_board.h
+index 275d7d1..327e13e 100644
+--- a/ares/md/cartridge/board/orfx/orfx_board.h
++++ b/ares/md/cartridge/board/orfx/orfx_board.h
+@@ -31,7 +31,9 @@
+ //              the core's sum with its own before the first picture (GFX <the core's>/<the game's>)
+ //
+ //  ARES_ORFX_KIT   = 12: the core as kit 12 had it - no SUM (status bit 6 clear, words 16-18 zero; a SUM word is a
+-//                    BAD_OP trap: a game must not send one to a core that does not say it can)
++//                    BAD_OP trap: a game must not send one to a core that does not say it can); 11: nor the
++//                    picture's sum (bit 5); 10: nor run-length pictures (bit 3) - what a disc meets when an old
++//                    mega-pro.rbf is still on the SD card (OutRun's console run of 13 Nov: PL35840, no K)
+ //
+ //All the traps and faults of this build, in one table: README-CD32X.md, "Error traps and injected faults".
+ //Traps (the code, what it means, fatal = what "stop" stops on):
+@@ -174,7 +176,13 @@ struct OrFx {
+       return true;
+     }
+     if(local < ORFX_PIC_PAL + 0x200) { v = f->slotpal[shown()][(local - ORFX_PIC_PAL) >> 1]; return true; }
+-    if(local >= ORFX_PIC_LT && local < ORFX_PIC_LT + 0x200) { v = f->lt[shown()][(local - ORFX_PIC_LT) >> 1]; return true; }   //(a run-length picture's lines; its sum)
++    if(local >= ORFX_PIC_LT && local < ORFX_PIC_LT + 0x200) {   //(a run-length picture's lines; its sum)
++      u32 i = (local - ORFX_PIC_LT) >> 1;
++      v = f->lt[shown()][i];
++      if(t.kit < 12 && i == ORFX_LT_FLAGS) v &= ~(u16)ORFX_LTF_SUM;   //(kit 11 and before: no sum of the picture)
++      if(t.kit < 12 && (i == ORFX_LT_SUM || i == ORFX_LT_SUM + 1)) v = 0;
++      return true;
++    }
+     if(local >= ORFX_STATUS && local < ORFX_STATUS + 0x30) {
+       switch((local - ORFX_STATUS) >> 1) {
+       case 16: v = t.kit >= 13 ? f->sum_q >> 16 : 0; break;      //(kit 13: SUM - the sum, which, how many so far)
+@@ -182,7 +190,7 @@ struct OrFx {
+       case 18: v = t.kit >= 13 ? (u16)(f->sum_k << 11 | f->n_sum) : 0; break;
+       case 0: v = 0x4f52; break;
+       case 1: v = 0x4658; break;
+-      case 2: v = (busy(us) ? 1 : 0) | 4 | 8 | 0x20 | (t.kit >= 13 ? 0x40 : 0) | shown() << 4 | (f->bad ? 0x200 : 0) | (f->gap ? 0x400 : 0); break;   //(bit 3: run-length pictures; bit 5: kit 12 - the picture's sum; bit 6: kit 13 - SUM)
++      case 2: v = (busy(us) ? 1 : 0) | 4 | (t.kit >= 11 ? 8 : 0) | (t.kit >= 12 ? 0x20 : 0) | (t.kit >= 13 ? 0x40 : 0) | shown() << 4 | (f->bad ? 0x200 : 0) | (f->gap ? 0x400 : 0); break;   //(bit 3: run-length pictures; bit 5: kit 12 - the picture's sum; bit 6: kit 13 - SUM)
+       case 3: v = f->frames; break;
+       case 4: v = lastTime20; break;
+       case 5: v = f->slots[shown()]; break;
+-- 
+2.43.0
+
