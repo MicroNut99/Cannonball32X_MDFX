@@ -483,7 +483,8 @@ the game uses that clock - but a wrong number on the instrument is a wrong findi
 The owner built kit 13 (09:54, `1e851f9d`, 238,815 bytes; 9,887 LEs, worst setup slack 2.898 ns, worst hold
 0.129 ns), burned V12 and filmed the attract mode and a race: stray pixels as before, 15-20 FPS.
 
-**What the screen says** (every frame of the eight videos where the status rows are in view):
+**What the screen says** (the one video with the status rows in view, read at eight moments across its 24 s -
+all the same - and the owner's three photos; the other seven videos are close-ups above the rows):
 `SEND .. W.FPGA 0.0 W.COPY 2.5-5.7 E 0/0` over `FPS 19-20 LOGIC 18-20 FPGA .. P0 PL35840` and then a grey block
 where ` K` belongs. `PL` = plain pictures: the core's status has no bit 3. No `K`: no bit 6 (the block is the road
 showing through - the row was 38 characters long). Both bits are constants in kit 11's and kit 13's status
@@ -494,7 +495,10 @@ was still the one of run 11. Neither kit 12 nor kit 13 has run on the console ye
 same two rows to the character, grey block included.
 
 So the stray pixels are run 11's (a kit 10 core's answers follow the pins), `E 0/0` means nothing (a kit 10 core
-gives no sum to compare), and 15-20 FPS is the plain picture's 35,840 words a copy. Nothing new was learned about
+gives no sum to compare), and 15-20 FPS is the plain picture's 35,840 words a copy. The stray pixels of these
+videos were **not** mapped to picture addresses one by one as run 11's were (the scenes move, and the close-ups
+show no edge to measure from); the few placed by hand sit near run 11's places (line 202, x 110-124; line 144,
+x 246). They are to be counted again once the right core has run. Nothing new was learned about
 kit 12 / 13 - except that **ares at the console's timing shows 30 FPS for those plain pictures where the console
 shows 19-20** (W.COPY 0.9 ms against 2.5-5.7): its model of two SH2s on one cart bus is too kind, and its
 "30 FPS" for run-length pictures is not a forecast.
