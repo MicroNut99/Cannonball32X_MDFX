@@ -1,38 +1,39 @@
 #!/bin/bash
 # or_usb.sh - OutRun CD32X, the Mega EverDrive PRO over USB on Linux (the debug kit; Dracula X CD32X's way):
-#   copies the launcher to the cart's SD card, starts it from there with the debug core, polls the core's status
-#   twice a second, stops on a stall or after a time, dumps the core's 4 KB, and zips everything for Claude.
+#   starts the launcher that is ALREADY ON THE SD CARD (nothing is copied to the card), with the core, polls the
+#   core's status twice a second, stops on a stall or after a time, dumps the core's 4 KB, and zips it for Claude.
 #
 #   ./or_usb.sh [seconds] [run name]      default 120 s, name run1  ->  or_<name>_out.zip
 #   ./or_usb.sh read [run name] [seconds] no start, no reload: poll (20 s) and dump - the game already running, or hung
+#   ROM=sd:/OutRun/EDCD_OUTRUN.32X ./or_usb.sh ...   the launcher's place on the card (that is the default)
 #
-# Needs: mono (sudo apt install mono-runtime), python3, zip; edlink.exe, the launcher and mega-pro.rbf beside this
-# script. The console ON and at the EverDrive's file list, the disc in the Sega CD, the USB cable in.
+# Needs: mono (sudo apt install mono-runtime), python3, zip; edlink.exe beside this script (mega-pro.rbf beside it
+# too: sent to the FPGA with the start, not to the card). The console ON and at the EverDrive's file list, the disc
+# in the Sega CD, the USB cable in.
 # Power-cycle the console between runs; give each run its own name.
 cd "$(dirname "$0")"
 SECS="${1:-120}"; RUN="${2:-run1}"
-ROM=EDCD_OR_CD32X_EDCD14_V7.32X; CORE=mega-pro.rbf; SDDIR=OR_CD32X
+ROM="${ROM:-sd:/OutRun/EDCD_OUTRUN.32X}"; CORE=mega-pro.rbf
 LOG="or_${RUN}_log.txt"; POLL="or_${RUN}_poll.txt"
 : > "$LOG"
 say() { echo "$@" | tee -a "$LOG"; }
 E() { echo "\$ edlink $*" >> "$LOG"; mono edlink.exe "$@" 2>&1 | tee -a "$LOG"; }
 command -v mono > /dev/null || { echo "mono is not installed: sudo apt install mono-runtime"; exit 1; }
-for f in edlink.exe "$ROM" or_dump.py or_poll.py; do [ -f "$f" ] || { echo "missing $f in $(pwd)"; exit 1; }; done
+for f in edlink.exe or_dump.py or_poll.py; do [ -f "$f" ] || { echo "missing $f in $(pwd)"; exit 1; }; done
 PORT=$(ls /dev/ttyACM* /dev/ttyUSB* 2> /dev/null | head -1)
 say "==== $RUN $(date) port: ${PORT:-none found}"
 [ -n "$PORT" ] || { say "no EverDrive on USB (/dev/ttyACM*): is the cable in and the console on?"; exit 1; }
 [ -w "$PORT" ] || { say "no right to open $PORT: run   sudo chmod a+rw $PORT   and start this again"; exit 1; }
 HAVECORE=0; [ -f "$CORE" ] && HAVECORE=1
 [ $HAVECORE = 1 ] || say "(no $CORE here: the game runs on the standard mapper, nothing to poll)"
-md5sum "$ROM" edlink.exe $([ $HAVECORE = 1 ] && echo "$CORE") | tee -a "$LOG"
+say "launcher on the card: $ROM"
+md5sum edlink.exe $([ $HAVECORE = 1 ] && echo "$CORE") | tee -a "$LOG"
 if [ -f kit.md5 ] && ! md5sum -c --quiet kit.md5 >> "$LOG" 2>&1; then say "*** a kit file differs from kit.md5: stop"; exit 1; fi
 E devinf > /dev/null   # (devinf times out while the menu runs: harmless)
 
 if [ "$SECS" != read ]; then
-  say "copy the launcher to the SD card (sd:/$SDDIR/$ROM; 14 MB is too big to send with run) ..."
-  E cp --src "$ROM" --dst "sd:/$SDDIR/$ROM" > /dev/null
-  say "start it from the card ..."
-  if [ $HAVECORE = 1 ]; then OUT=$(E run --file "sd:/$SDDIR/$ROM" --fpga "$CORE"); else OUT=$(E run --file "sd:/$SDDIR/$ROM"); fi
+  say "start $ROM from the card (nothing copied to it) ..."
+  if [ $HAVECORE = 1 ]; then OUT=$(E run --file "$ROM" --fpga "$CORE"); else OUT=$(E run --file "$ROM"); fi
   echo "$OUT"
   echo "$OUT" | grep -qi 'ok' || { say "*** edlink did not say ok after run: nothing started (see $LOG)"; zip -q -j "or_${RUN}_out.zip" "$LOG"; exit 1; }
 else
