@@ -92,7 +92,10 @@ cp "$HERE/port/32x/Cannonball.32x" "$G/outrun.rom"
 cp "$HERE/OUTRUN.PAK" "$G/cd/OUTRUN.PAK"
 if [ "$CB_MUSIC" = 1 ]; then mkdir -p "$G/music"; cp "$HERE"/music/Track0[2-6].wav "$G/music/"; fi
 if [ "$CB_SFX" = 1 ]; then cp "$HERE/build/sfx/SFX01.BIN" "$G/cd/SFX01.BIN"; fi
-python3 -c "from PIL import Image; Image.open('$HERE/splash.jpg').convert('RGB').save('$G/splash.png')"
+# the boot picture: the owner's splash3.jpg when it is there (not in git: it is Sega's art), else splash.jpg
+SPLASH="${SPLASH:-$( [ -f "$HERE/splash3.jpg" ] && echo "$HERE/splash3.jpg" || echo "$HERE/splash.jpg" )}"
+echo "    boot picture: $SPLASH"
+python3 -c "from PIL import Image; Image.open('$SPLASH').convert('RGB').save('$G/splash.png')"
 # V15: saves on the EverDrive's SD card - the BootCamp's sdcard/ kit: its two commands (74, 75) merged into this
 # copy of the stack (the BootCamp itself is not touched), built with SDSAVE=1; the launcher with EDCD_SAVE=1
 if [ "${SDSAVE:-1}" = 1 ]; then python3 "$BC/sdcard/subcpu/merge_sdsave.py" "$T" "$BC" > "$HERE/build/edcd/merge_sdsave.log" || { cat "$HERE/build/edcd/merge_sdsave.log"; echo "*** merge_sdsave.py stopped"; exit 1; }; fi
