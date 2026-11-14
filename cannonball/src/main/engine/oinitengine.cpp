@@ -108,6 +108,24 @@ void OInitEngine::init(int8_t level)
     osoundint.reset();
 }
 
+// CD32X: a race that starts at a later stage (the options window's LEVEL SELECT). level = the stage lookup offset
+// (8 x stage + the left turns taken; init() has set the road to it). The left turns are taken as the first splits,
+// so the course map at the end draws a real route; the stage's own count (cur_stage) drives the tile pages.
+void OInitEngine::start_at_stage(uint8_t level)
+{
+    const uint8_t stage = level >> 3, lefts = level & 7;
+    ostats.cur_stage  = stage;
+    ostats.route_info = 0;
+    ostats.routes[0]  = 0;
+    for (uint8_t i = 0; i < stage; i++)
+    {
+        if (i < lefts) ostats.route_info += 1 << (3 - i);
+        ostats.routes[0]++;
+        ostats.routes[ostats.routes[0]] = ostats.route_info;
+        ostats.route_info += 0x10;
+    }
+}
+
 // Source: 0x8402
 void OInitEngine::setup_stage1()
 {

@@ -27,6 +27,7 @@
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
 #include "engine/otraffic.hpp"
+#include "engine/audio/osoundint.hpp"
 #include "render_cd32x.hpp"
 #include "globals.hpp"
 #include "roms.hpp"
@@ -1229,6 +1230,29 @@ static const char* const kTracks[6] = { "MAGICAL SOUND SHOWER", "PASSING BREEZE"
 static int trackIdx(int t) { return t >= 2 && t <= 6 ? t - 2 : 5; }   /* disc track 2-6 -> 0-4, none -> OFF */
 #endif
 static const char* const kLevels[5] = { "EASY", "NORMAL", "HARD", "HARDEST", "" };
+/* V17 (the owner: "the options menu is missing restart and level select"): LEVEL SELECT starts a new race at any of
+   the 15 stages - stage n, route A (the left road at every fork) to the right; RESTART a new race from stage 1.
+   The engine: Outrun::start_level (a stage lookup offset, 8 x stage + left turns) for the next GS_INIT_GAME,
+   OInitEngine::start_at_stage (the stage count, the route so far for the course map at the end). */
+static uint8_t stageLevel(int i)            /* 0-14 -> stage s, route p from the left: 8 s + the left turns (s - p) */
+{
+    int s = 0; while (i > s) { i -= s + 1; s++; }
+    return (uint8_t)(8 * s + (s - i));
+}
+static char* stageName(char* p, int i)
+{
+    int s = 0; while (i > s) { i -= s + 1; s++; }
+    p = putStr(p, "STAGE "); *p++ = (char)('1' + s);
+    if (s) { p = putStr(p, " ROUTE "); *p++ = (char)('A' + i); }
+    *p = 0; return p;
+}
+static void startRace(uint8_t level)        /* after the window: a new race from that stage */
+{
+    outrun.start_level = level;
+    if (ostats.credits == 0) ostats.credits = 1;
+    osoundint.queue_clear();
+    outrun.game_state = GS_INIT_GAME;
+}
 static uint16_t menuPad() { cdCmd(CD_CMD_GET_PAD); uint16_t p = MARS_SYS_COMM8; return (p & SEGA_CTRL_TYPE) == SEGA_CTRL_NONE ? 0 : p; }
 static void menuLine(int row, int col, const char* s)
 {
@@ -1246,8 +1270,10 @@ static char* putItem(char* p, char sel, const char* name, const char* val)
 }
 static void optionsMenu()
 {
-    enum { RESUME, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, NITEM };
+    enum { RESUME, RESTART, LEVEL, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, NITEM };
     int sel = 0;
+    static int stage = 0;                   /* LEVEL SELECT's choice, 0-14 (kept between openings) */
+    int start = -1;                         /* the race to start when the window closes (-1: none) */
 #if CB_MUSIC
     int music = trackIdx(gMusicOn), attract = trackIdx(gAttractTrack);
 #endif
@@ -1274,6 +1300,8 @@ static void optionsMenu()
                 {
                     char c = sel == i ? '>' : ' ';
                     if (i == RESUME) putItem(b, c, "RESUME", 0);
+                    else if (i == RESTART) putItem(b, c, "RESTART FROM STAGE 1", 0);
+                    else if (i == LEVEL) { char n[24]; stageName(n, stage); putItem(b, c, "LEVEL", n); }
 #if CB_MUSIC
                     else if (i == MUSIC) putItem(b, c, "MUSIC", kTracks[music]);
                     else if (i == ATTRACT) putItem(b, c, "ATTRACT", kTracks[attract]);
@@ -1284,8 +1312,10 @@ static void optionsMenu()
                     else if (i == TIME) putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]);
                     else if (i == TRAFFIC) putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]);
                     else putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)");
-                    menuLine(6 + 2 * i, 3, b);
+                    menuLine(i <= 2 ? 4 + 2 * i : 8 + i, 3, b);
                 }
+                if (sel == LEVEL) menuLine(19, 1, "A/START: RACE IT  (ROUTE A = LEFT ROAD)");
+                if (sel == RESTART) menuLine(19, 1, "A/START: A NEW RACE FROM COCONUT BEACH");
                 if (sel == MUSIC) menuLine(19, 1, "MUSIC: THE CD TRACK PLAYS AT ONCE");
                 if (sel == ATTRACT) menuLine(19, 1, "ATTRACT: THE TITLE AND DEMO'S MUSIC");
                 if (sel == TIME || sel == TRAFFIC) menuLine(19, 1, "FROM THE NEXT STAGE ON");
@@ -1316,6 +1346,12 @@ static void optionsMenu()
         if (hit & SEGA_CTRL_UP) { sel = (sel + NITEM - 1) % NITEM; redraw = true; }
         if (hit & SEGA_CTRL_DOWN) { sel = (sel + 1) % NITEM; redraw = true; }
         int d = (hit & SEGA_CTRL_RIGHT) ? 1 : (hit & SEGA_CTRL_LEFT) ? -1 : 0;
+        if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && (sel == RESTART || sel == LEVEL))
+        {
+            start = sel == RESTART ? 0 : stageLevel(stage);
+            break;
+        }
+        if (sel == LEVEL && d) { stage = (stage + 15 + d) % 15; redraw = true; d = 0; }
         if (!d && (hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel != RESUME) d = 1;   /* A on a setting: the next value */
         if (d)
         {
@@ -1355,6 +1391,7 @@ static void optionsMenu()
 #if CB_SAVE
     cb_save_scores();                       /* (writes only when a setting changed) */
 #endif
+    if (start >= 0) startRace((uint8_t)start);
     gStartHeld = -1;                        /* not again until START is let go (no wait for the buttons: B is the
                                                accelerator, held through the window) */
 #if CB_ORDBG

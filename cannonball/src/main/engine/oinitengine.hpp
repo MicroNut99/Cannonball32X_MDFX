@@ -107,6 +107,7 @@ public:
 	OInitEngine();
 	~OInitEngine();
 	void init(int8_t debug_level);
+    void start_at_stage(uint8_t level);     // CD32X: a race from a later stage (LEVEL SELECT)
 
     void init_road_seg_master();
     void init_crash_bonus();

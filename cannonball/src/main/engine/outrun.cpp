@@ -391,8 +391,15 @@ void Outrun::main_switch()
             //ROM:0000B3F6                 move.w  #-1,(ingame_active2).l
             video.clear_text_ram();
             oferrari.car_ctrl_active = true;
+            if (start_level && cannonball_mode != MODE_TTRIAL) ttrial.level = start_level;   // (CD32X: the sprites' start index)
             init_jump_table();
-            oinitengine.init(cannonball_mode == MODE_TTRIAL ? ttrial.level : 0);
+            oinitengine.init(cannonball_mode == MODE_TTRIAL ? ttrial.level : start_level);
+            if (start_level && cannonball_mode != MODE_TTRIAL)
+            {
+                oinitengine.start_at_stage(start_level);    // CD32X: the stage, the route so far, the course map
+                ttrial.level = 0;
+                start_level = 0;
+            }
             // Timing Hack to ensure horizon is correct
             // Note that the original code disables the screen, and waits for the second CPU's interrupt instead
             oroad.tick();
@@ -651,7 +658,7 @@ void Outrun::init_jump_table()
     car_inc_bak = 0;
 
     osprites.init();
-    if (cannonball_mode != MODE_TTRIAL) 
+    if (cannonball_mode != MODE_TTRIAL && !start_level)
     {
         otraffic.init_stage1_traffic();      // Hard coded traffic in right hand lane
         if (trackloader.display_start_line)
