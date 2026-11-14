@@ -141,6 +141,11 @@ extern "C" {
     volatile uint32_t mars_swdt_ovf_count = 0;
 }
 volatile int32_t gFrameIndex = 0;
+/* V17 (the owner: "it runs better with the diags off ... toggle the ticker on the bottom of the screen in the
+   options"): the two status rows, 0 off (the default), 1 on, 2 on with the loop's times. Z still cycles them; the
+   options window's STATUS ROWS sets them, and they are kept with the settings. An old core turns them on (its
+   warning is on the upper row). */
+static int gShowStatus = 0;
 
 extern "C" void pri_vbi_handler() { gFrameIndex++; }
 
@@ -1093,7 +1098,7 @@ static void svPack(uint16_t* p)
     }
     *p++ = (uint16_t)((config.engine.dip_time & 3) | (config.engine.dip_traffic & 3) << 2 |
                       (config.engine.freeze_timer ? 0x10 : 0) | (config.engine.disable_traffic ? 0x20 : 0) |
-                      (config.controls.gear == config.controls.GEAR_AUTO ? 0x40 : 0));
+                      (config.controls.gear == config.controls.GEAR_AUTO ? 0x40 : 0) | (gShowStatus % 3) << 7);
 #ifdef SV_ATTRACT
     *p++ = (uint16_t)SV_ATTRACT;
 #else
@@ -1118,6 +1123,7 @@ static void svUnpack(const uint16_t* p)
     outrun.freeze_timer = config.engine.freeze_timer;
     config.engine.disable_traffic = (o & 0x20) != 0;
     config.controls.gear = (o & 0x40) ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
+    gShowStatus = (o >> 7) & 3; if (gShowStatus > 2) gShowStatus = 0;
 #ifdef SV_ATTRACT
     if (p[1] == 0 || (p[1] >= 2 && p[1] <= 6)) SV_ATTRACT = (int16_t)p[1];
 #endif
@@ -1270,7 +1276,8 @@ static char* putItem(char* p, char sel, const char* name, const char* val)
 }
 static void optionsMenu()
 {
-    enum { RESUME, RESTART, LEVEL, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, NITEM };
+    enum { RESUME, RESTART, LEVEL, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, ROWS, NITEM };
+    static const char* const kRows[3] = { "OFF", "ON", "ON + TIMES" };
     int sel = 0;
     static int stage = 0;                   /* LEVEL SELECT's choice, 0-14 (kept between openings) */
     int start = -1;                         /* the race to start when the window closes (-1: none) */
@@ -1311,7 +1318,8 @@ static void optionsMenu()
 #endif
                     else if (i == TIME) putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]);
                     else if (i == TRAFFIC) putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]);
-                    else putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)");
+                    else if (i == GEAR) putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)");
+                    else putItem(b, c, "STATUS ROWS", kRows[gShowStatus % 3]);
                     menuLine(i <= 2 ? 4 + 2 * i : 8 + i, 3, b);
                 }
                 if (sel == LEVEL) menuLine(19, 1, "A/START: RACE IT  (ROUTE A = LEFT ROAD)");
@@ -1378,6 +1386,7 @@ static void optionsMenu()
                 if (traffic < 4) config.engine.dip_traffic = traffic;
                 else otraffic.disable_traffic();
             }
+            if (sel == ROWS) gShowStatus = (gShowStatus + 3 + d) % 3;
             if (sel == GEAR)
             {
                 autoGear = !autoGear;
@@ -1520,7 +1529,7 @@ int main()
 #endif
 
     uint16_t pad = 0, padOld = 0;
-    int showStatus = 1;                     /* Z: 1 the status lines, 2 the loop's other parts on the upper one, 0 none */
+    int& showStatus = gShowStatus;          /* Z: 1 the status lines, 2 the loop's other parts on the upper one, 0 none */
 #if CB_FX
     /* the loop's parts nothing else measures (V10: L + S = 28 ms held 15 FPS in the race): the Sub-CPU talk of a tick
        (pad, effects, music), the wait for a tick to come due, the status rows, the wait for the flip, the colours
@@ -1771,7 +1780,7 @@ int main()
             {
                 fx_show(fxDrawn);
                 fxCopyWords = (fx_rd2(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * ORFX_LT_WORDS) : ORFX_RLE_MAX;
-                *UNCACHED(&gFxVerify) = (uint32_t)(fxPipe >> 2) & 1;
+                *UNCACHED(&gFxVerify) = 1;  /* V17: always - the frame buffer read back after each copy (gFxFbErr) */
                 if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
                 fxShown = true;
             }
@@ -1841,6 +1850,14 @@ int main()
                     }
                     ordbg_val(ORDBG_V_FLAGS, (uint16_t)(4 | (CB_EDCD ? 0x100 : 0) | fxPipe << 4 | gFxDispMode << 7));
                     ordbg_val(ORDBG_V_COLOURS, (uint16_t)fxCopyWords);   /* the picture's words (35,840 plain) */
+                    {   /* V17, a second's worth, in DRAW: low byte the copies whose frame buffer read back differed (writes into
+                           the 32X went wrong), high byte the copies read again for a wrong sum (reads of the cart went wrong) */
+                        static uint32_t fbLast = 0, peLast = 0;
+                        const uint32_t fb = *UNCACHED(&gFxFbErr), pe = *UNCACHED(&gFxPicErr);
+                        uint32_t f1 = fb - fbLast, p1 = pe - peLast; if (f1 > 255) f1 = 255; if (p1 > 255) p1 = 255;
+                        ordbg_val(ORDBG_V_DRAW, (uint16_t)(f1 | p1 << 8));   /* (DRAW: the SH2s' drawing, unused here) */
+                        fbLast = fb; peLast = pe;
+                    }
                     ordbg_val(ORDBG_V_PAD, pad);
                     {   /* low byte: the game's state; high byte: reads of the core that had to be made again (both SH2s) */
                         uint32_t r = gFxReread + *UNCACHED(&gFxSlaveReread); if (r > 255) r = 255;

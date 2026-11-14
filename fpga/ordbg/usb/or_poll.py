@@ -25,6 +25,7 @@ if v[12] & 4:                         # the game's own figures of the last secon
           'units again %d  not drawn %d  pipe %d  picture %s %d words  state %d%s' % (v[0], v[1] / 10.0, v[3] / 10.0, v[4] / 10.0, v[5] / 10.0,
           v[6], v[9] * 0.02, v[10], v[11] & 0xFF, v[12] >> 4 & 7, 'run-length' if v[12] & 0x80 else 'plain', v[13], v[15] & 0xFF,
           '  !! PICTURES READ WRONG %d  READS MADE AGAIN %d' % (v[11] >> 8, v[15] >> 8) if (v[11] >> 8) or (v[15] >> 8) else ''))
+    print('    this second: copies read again (wrong sum) %d  frame buffer read back wrong %d' % (v[2] >> 8, v[2] & 0xFF))
 fx = [r(80 + i) for i in range(16)]
 if fx[15] & 0x8000:                   # the renderer is on: its own counters (registers 80-95)
     print('    FPGA: frames %d  words %d (twice %d, units wrong %d)  GO %d SHOW %d  lines %d  state %d line %d  queue %d  '

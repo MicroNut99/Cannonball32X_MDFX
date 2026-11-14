@@ -111,6 +111,8 @@ int main(int argc, char** argv)
         if (t > 30 * 3 && t < 30 * 5 && (t & 8)) pad = 0x0080;   // Start again (music select)
         if (t > 30 * 8)             pad = 0x0010;   // B: accelerate
         if (t > 30 * 12 && ((t / 30) % 6) == 0) pad |= 0x0004;  // steer left now and then
+        if (const char* e = getenv("CB_START_LEVEL"))     // the options window's LEVEL SELECT, 10 s into the race
+            if (t == 30 * 20) { outrun.start_level = (uint8_t)strtol(e, 0, 0); outrun.game_state = GS_INIT_GAME; printf("start level %s\n", e); }
         cb_tick(pad);
         render_and_check(i, (dir && i % 60 == 0) ? dir : 0);
 

@@ -391,13 +391,11 @@ void Outrun::main_switch()
             //ROM:0000B3F6                 move.w  #-1,(ingame_active2).l
             video.clear_text_ram();
             oferrari.car_ctrl_active = true;
-            if (start_level && cannonball_mode != MODE_TTRIAL) ttrial.level = start_level;   // (CD32X: the sprites' start index)
             init_jump_table();
             oinitengine.init(cannonball_mode == MODE_TTRIAL ? ttrial.level : start_level);
             if (start_level && cannonball_mode != MODE_TTRIAL)
             {
                 oinitengine.start_at_stage(start_level);    // CD32X: the stage, the route so far, the course map
-                ttrial.level = 0;
                 start_level = 0;
             }
             // Timing Hack to ensure horizon is correct
@@ -423,6 +421,8 @@ void Outrun::main_switch()
             video.enabled = true;
             game_state = GS_START1;
             ohud.draw_main_hud();
+            if (ostats.cur_stage && cannonball_mode == MODE_ORIGINAL)   // CD32X: LEVEL SELECT's stage on the HUD
+                ohud.draw_stage_number(0x110d76, ostats.cur_stage + 1);
             // fall through
 
         //  Start Game - Car Driving In
@@ -664,6 +664,7 @@ void Outrun::init_jump_table()
         if (trackloader.display_start_line)
             olevelobjs.init_startline_sprites(); // Hard coded start line sprites (not part of level data)
     }
+    else if (start_level) {}                 // CD32X: a race from a later stage - no start line there
     else if (trackloader.display_start_line)
         olevelobjs.init_timetrial_sprites();
 
