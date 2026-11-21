@@ -44,6 +44,10 @@ endif
 ifdef CB_MENU
 SHCCFLAGS += -DCB_MENU=$(CB_MENU)
 endif
+ifeq ($(CB_PWM),1)
+SHCCFLAGS += -DCB_PWM=1
+PWM_FILES = pwm_sound.cpp $(SRC)/engine/audio/osound.cpp
+endif
 ifeq ($(CB_FX),1)
 SHCCFLAGS += -DCB_FX=1
 FX_FILES = $(TOP)/port/orfx/orfx_send.cpp
@@ -55,11 +59,11 @@ LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
 FILES_XX = $(wildcard $(SRC)/engine/*.cpp) $(SRC)/trackloader.cpp \
            $(SRC)/hwvideo/hwtiles.cpp $(SRC)/hwvideo/hwsprites.cpp $(SRC)/hwvideo/hwroad.cpp \
            $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp \
-           $(FX_FILES)
+           $(FX_FILES) $(PWM_FILES)
 
 # crt0 first (ROM header at 0)
 OBJS = $(BUILD)/crt0.o $(addprefix $(BUILD)/, $(notdir $(FILES_XX:%.cpp=%.o)))
-vpath %.cpp $(SRC)/engine $(SRC) $(SRC)/hwvideo $(TOP)/port $(TOP)/port/orfx .
+vpath %.cpp $(SRC)/engine $(SRC)/engine/audio $(SRC) $(SRC)/hwvideo $(TOP)/port $(TOP)/port/orfx .
 
 .PHONY: all clean
 # CB-M1c: the start-up is OpenLara's, unchanged: crt0.s (byte for byte, it includes

@@ -24,6 +24,9 @@
 #include "engine/outrun.hpp"
 #include "engine/oinitengine.hpp"
 #include "engine/oinputs.hpp"
+#include "engine/oferrari.hpp"
+#include "engine/outils.hpp"
+#include "main.hpp"
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
 #include "engine/otraffic.hpp"
@@ -88,6 +91,10 @@
 #include "engine/ohiscore.hpp"
 #include "frontend/config.hpp"
 #endif
+#if CB_PWM
+#include "pwm_sound.hpp"
+#include "roms.hpp"
+#endif
 #if CB_FX
 #include "orfx/orfx_send.hpp"
 #include "../../fpga/orfx/model/orfx.h"
@@ -146,6 +153,9 @@ volatile int32_t gFrameIndex = 0;
    options window's STATUS ROWS sets them, and they are kept with the settings. An old core turns them on (its
    warning is on the upper row). */
 static int gShowStatus = 0;
+static int  gTtStage = 0;                   /* (V18, the options window's) TIME TRIAL / LEVEL's stage, 0-14 */
+static int  gTtLaps = 3, gTtTraffic = 3, gContTraffic = 3;
+static uint16_t gTtBest[15];                /* the best lap of each stage (the engine's counter; 0: none yet) */
 
 extern "C" void pri_vbi_handler() { gFrameIndex++; }
 
@@ -153,6 +163,9 @@ extern "C" void sec_dma1_handler()
 {
     SH2_DMA_CHCR1;
     SH2_DMA_CHCR1 = 0;
+#if CB_PWM
+    pwm_sound_irq();                        /* V18: the next block to the PWM, the ended one made again */
+#endif
 }
 
 FAST static void slave_bands();
@@ -200,6 +213,10 @@ extern "C" void secondary()
 #if CB_FX
         else if (cmd == MARS_CMD_FXCOPY)
             slave_fx_copy();
+#endif
+#if CB_PWM
+        else if (cmd == MARS_CMD_SND_START)
+            pwm_sound_slave_start();
 #endif
         MARS_SYS_COMM4 = 0;
     }
@@ -1008,8 +1025,19 @@ static void attractMusic()                  /* after each tick: in the attract m
 void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.cpp), in cb_tick() */
 {
     cb_last_sound = cmd;
+#if CB_PWM
+    /* V18: the arcade's sound program on the slave gets every command but the music's (the CD plays it; OSound's
+       PCM drums would play under it). Its PCM effects (voices, crashes, rebound, and all the looped ones) are its;
+       the FM chip's (signals, checkpoint ding, beeps, coin) stay on the Sega CD's PCM chip below. */
+    if (cmd != 0x81 && cmd != 0x82 && cmd != 0x83 && cmd != 0x85 && cmd != 0xA5 && cmd != 0x80)
+        pwm_sound_command(cmd);
+#endif
 #if CB_SFX
     uint8_t fx = sfxOf(cmd);
+#if CB_PWM
+    if (fx >= 1 && fx <= 3) fx = 0;         /* the voices: OSound's now */
+    if (fx >= 7 && fx <= 9) fx = 0;         /* CRASH1, CRASH2, REBOUND: OSound's now */
+#endif
     if (fx && fx <= gSfxCount && gSfxN < 4) gSfxQ[gSfxN++] = fx;
 #endif
 #if CB_ORDBG
@@ -1062,7 +1090,10 @@ static void musicService()                  /* after each tick: one CD command a
 #define CD_CMD_BRAM_GET       57            /* COMM2 = word -> COMM8 */
 #define CD_CMD_BRAM_PUT       58            /* COMM2 = word, COMM8 = its value */
 #define CD_CMD_BRAM_SAVE      59            /* COMM12 = 1: written */
-enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY = SV_SCORES * 7 + 2, SV_WORDS = 3 + SV_PAY + 2 };
+/* V18: 'S2' adds 18 words after the attract track (the options of V18, the time trials' best laps); an 'S1' record
+   (V12-V17) is still read, its new settings left as they are. */
+enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY1 = SV_SCORES * 7 + 2, SV_EXTRA = 18, SV_PAY = SV_PAY1 + SV_EXTRA,
+       SV_WORDS = 3 + SV_PAY + 2 };
 enum { SV_NONE, SV_READ, SV_NOFILE, SV_WRITTEN, SV_REFUSED, SV_NOANSWER, SV_SD_READ, SV_SD_NONE, SV_SD_WRITTEN, SV_SD_FAILED };
 /* V15: on the Mega EverDrive PRO the record goes to the EverDrive's SD card instead - its battery RAM (bank 31),
    which its OS keeps as MEGA/gamedata/<the launcher's name>/bram.srm when the game goes back to the menu. The
@@ -1104,9 +1135,18 @@ static void svPack(uint16_t* p)
 #else
     *p++ = 0;
 #endif
+    const engine_settings_t& e = config.engine;
+    *p++ = (uint16_t)((e.grippy_tyres ? 1 : 0) | (e.offroad ? 2 : 0) | (e.bumper ? 4 : 0) | (e.turbo ? 8 : 0) |
+                      (e.car_pal & 7) << 4 | (e.new_attract ? 0x80 : 0) | (e.level_objects ? 0x100 : 0) |
+                      (e.fix_bugs ? 0x200 : 0) | (e.fix_timer ? 0x400 : 0) | (e.prototype ? 0x800 : 0) | (e.jap ? 0x1000 : 0));
+    *p++ = (uint16_t)((config.controls.steer_speed & 15) | (config.controls.pedal_speed & 15) << 4 |
+                      (gTtLaps & 15) << 8 | (gTtTraffic & 15) << 12);
+    *p++ = (uint16_t)((gContTraffic & 15) | (gTtStage & 15) << 4);
+    for (int i = 0; i < 15; i++) *p++ = gTtBest[i];
 }
-static void svUnpack(const uint16_t* p)
+static void svUnpack(const uint16_t* p, int len = SV_PAY)
 {
+    const uint16_t* x = p + SV_PAY1;        /* V18's words, when the record has them */
     for (int i = 0; i < SV_SCORES; i++)
     {
         score_entry* e = &ohiscore.scores[i];
@@ -1127,6 +1167,20 @@ static void svUnpack(const uint16_t* p)
 #ifdef SV_ATTRACT
     if (p[1] == 0 || (p[1] >= 2 && p[1] <= 6)) SV_ATTRACT = (int16_t)p[1];
 #endif
+    if (len < SV_PAY) return;
+    engine_settings_t& e = config.engine;
+    e.grippy_tyres = x[0] & 1; e.offroad = (x[0] & 2) != 0; e.bumper = (x[0] & 4) != 0; e.turbo = (x[0] & 8) != 0;
+    e.car_pal = (x[0] >> 4) & 7; if (e.car_pal > 4) e.car_pal = 0;
+    e.new_attract = (x[0] & 0x80) != 0; e.level_objects = (x[0] & 0x100) != 0;
+    e.fix_bugs = e.fix_bugs_backup = (x[0] & 0x200) != 0; e.fix_timer = (x[0] & 0x400) != 0;
+    e.prototype = (x[0] & 0x800) != 0; e.jap = (x[0] & 0x1000) && roms.j_rom0.loaded ? 1 : 0;
+    int v = x[1] & 15; if (v >= 1 && v <= 9) config.controls.steer_speed = v;
+    v = (x[1] >> 4) & 15; if (v >= 1 && v <= 9) config.controls.pedal_speed = v;
+    v = (x[1] >> 8) & 15; if (v >= 1 && v <= 5) gTtLaps = v;
+    v = (x[1] >> 12) & 15; if (v <= 8) gTtTraffic = v;
+    v = x[2] & 15; if (v <= 8) gContTraffic = v;
+    v = (x[2] >> 4) & 15; if (v <= 14) gTtStage = v;
+    for (int i = 0; i < 15; i++) gTtBest[i] = x[3 + i];
 }
 static bool svCmd(uint16_t cmd) { cdCmd(cmd); return MARS_SYS_COMM0 == 0; }
 static void svDone(int state)
@@ -1185,18 +1239,21 @@ void cb_load_scores()                       /* (the default table is in ohiscore
         if (!svCmd(CD_CMD_BRAM_GET)) { svDone(SV_NOANSWER); return; }
         w[i] = MARS_SYS_COMM8;
     }
-    const uint32_t h = svHash(w + 3, SV_PAY);
-    if (w[0] != 0x4F52 || w[1] != 0x5331 || w[2] != SV_PAY ||
-        w[3 + SV_PAY] != (uint16_t)(h >> 16) || w[4 + SV_PAY] != (uint16_t)h) { svDone(sd ? SV_SD_NONE : SV_NOFILE); return; }
-    memcpy(gSaveLast, w + 3, sizeof gSaveLast);
-    svUnpack(gSaveLast);
+    const int len = w[1] == 0x5332 ? SV_PAY : SV_PAY1;    /* 'S2' (V18) or 'S1' (V12-V17) */
+    const uint32_t h = svHash(w + 3, len);
+    if (w[0] != 0x4F52 || (w[1] != 0x5331 && w[1] != 0x5332) || w[2] != len ||
+        w[3 + len] != (uint16_t)(h >> 16) || w[4 + len] != (uint16_t)h) { svDone(sd ? SV_SD_NONE : SV_NOFILE); return; }
+    svUnpack(w + 3, len);
+    svPack(gSaveLast);                      /* (an 'S1' record: written again as 'S2' at the next change) */
+    if (len == SV_PAY1) gSaveLast[SV_PAY - 1] ^= 1;
     svDone(sd ? SV_SD_READ : SV_READ);
 }
 
 void cb_save_scores()
 {
+    if (outrun.cannonball_mode != Outrun::MODE_ORIGINAL) return;   /* (V18: a continuous game's table is not the arcade's) */
     uint16_t w[SV_WORDS];
-    w[0] = 0x4F52; w[1] = 0x5331; w[2] = SV_PAY;
+    w[0] = 0x4F52; w[1] = 0x5332; w[2] = SV_PAY;
     svPack(w + 3);
     if (!memcmp(w + 3, gSaveLast, sizeof gSaveLast)) return;        /* nothing new */
     const uint32_t h = svHash(w + 3, SV_PAY);
@@ -1274,13 +1331,59 @@ static char* putItem(char* p, char sel, const char* name, const char* val)
     if (val) { p = putStr(p, " < "); p = putStr(p, val); p = putStr(p, " >"); }
     *p = 0; return p;
 }
+/* V18 (the owner, 20 Nov 2026: "Add all missing"): everything Cannonball's own menus set, that the 32X can do -
+   TIME TRIAL (a stage, 1-5 laps, its own traffic, the best lap kept), CONTINUOUS (all 15 stages one after another),
+   the COURSE (the arcade's, or the prototype Coconut Beach; the Japanese one when its ROMs are in the pack), the
+   handling (grippy tyres, off-road, bumper, turbo), the car's colour, the steering and pedal speeds, the attract
+   mode's views, the level objects, the arcade's bugs and timer. A list longer than the window: it scrolls. */
+static const char* const kOnOff[2] = { "OFF", "ON" };
+static const char* const kColours[5] = { "RED", "BLUE", "YELLOW", "GREEN", "CYAN" };
+static void startTimeTrial()
+{
+    outrun.cannonball_mode = Outrun::MODE_TTRIAL;
+    outrun.ttrial.level = stageLevel(gTtStage);
+    outrun.ttrial.laps = (uint8_t)gTtLaps;
+    outrun.custom_traffic = (uint8_t)gTtTraffic;
+    outrun.ttrial.current_lap = 0;
+    const uint16_t best = gTtBest[gTtStage] ? gTtBest[gTtStage] : 10000;
+    outrun.ttrial.best_lap_counter = best;
+    outils::convert_counter_to_time(best, outrun.ttrial.best_lap);
+    outrun.ttrial.new_high_score = false;
+    outrun.ttrial.overtakes = outrun.ttrial.crashes = outrun.ttrial.vehicle_cols = 0;
+    ostats.credits = 1;
+    osoundint.queue_clear();
+    cannonball::state = cannonball::STATE_INIT_GAME;   /* Cannonball's TTrial: the engine booted in the mode */
+}
+void cb_menu_return()                       /* cb_core.cpp: the game asked for Cannonball's menu (a time trial ended) */
+{
+    const bool best = outrun.cannonball_mode == Outrun::MODE_TTRIAL && outrun.ttrial.new_high_score;
+    if (best) { gTtBest[gTtStage] = (uint16_t)outrun.ttrial.best_lap_counter; outrun.ttrial.new_high_score = false; }
+    outrun.cannonball_mode = Outrun::MODE_ORIGINAL;   /* back to the arcade's game, its attract mode */
+    outrun.freeze_timer = config.engine.freeze_timer;
+#if CB_SAVE
+    if (best) cb_save_scores();
+#endif
+}
+static void modeBack()                      /* after each tick: a continuous game over, its attract mode is the arcade's */
+{
+    if (outrun.cannonball_mode == Outrun::MODE_CONT && outrun.game_state == GS_ATTRACT)
+    {
+        outrun.cannonball_mode = Outrun::MODE_ORIGINAL;
+#if CB_SAVE
+        cb_load_scores();                   /* (the arcade's table back, as last kept) */
+#endif
+    }
+}
 static void optionsMenu()
 {
-    enum { RESUME, RESTART, LEVEL, MUSIC, ATTRACT, TIME, TRAFFIC, GEAR, ROWS, NITEM };
+    enum { RESUME, RESTART, LEVEL, TTRIAL, TTLAPS, TTTRAFFIC, CONT, CONTTRAFFIC, COURSE, MUSIC, ATTRACT, TIME, TRAFFIC,
+           GEAR, STEER, PEDAL, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
+    enum { TOP = 4, SHOWN = 15 };           /* the list: rows 4-18 */
     static const char* const kRows[3] = { "OFF", "ON", "ON + TIMES" };
-    int sel = 0;
-    static int stage = 0;                   /* LEVEL SELECT's choice, 0-14 (kept between openings) */
+    int sel = 0, first = 0;
     int start = -1;                         /* the race to start when the window closes (-1: none) */
+    int mode = -1;                          /* or a mode: TTRIAL, CONT */
+    const bool jap = roms.j_rom0.loaded && roms.j_rom1.loaded;
 #if CB_MUSIC
     int music = trackIdx(gMusicOn), attract = trackIdx(gAttractTrack);
 #endif
@@ -1297,38 +1400,73 @@ static void optionsMenu()
     {
         if (redraw)
         {
+            if (sel < first) first = sel;
+            if (sel >= first + SHOWN) first = sel - SHOWN + 1;
             for (int k = 0; k < 2; k++)     /* both buffers */
             {
                 pageWait();
                 fill(0, FRAME_HEIGHT, SLOT_TEXT_BG);
-                char b[41];
+                char b[41], v[24];
                 menuLine(2, 8, "OUTRUN CD32X - PAUSED");
-                for (int i = 0; i < NITEM; i++)
+                for (int i = first; i < NITEM && i < first + SHOWN; i++)
                 {
                     char c = sel == i ? '>' : ' ';
-                    if (i == RESUME) putItem(b, c, "RESUME", 0);
-                    else if (i == RESTART) putItem(b, c, "RESTART FROM STAGE 1", 0);
-                    else if (i == LEVEL) { char n[24]; stageName(n, stage); putItem(b, c, "LEVEL", n); }
+                    switch (i)
+                    {
+                    case RESUME:      putItem(b, c, "RESUME", 0); break;
+                    case RESTART:     putItem(b, c, "RESTART FROM STAGE 1", 0); break;
+                    case LEVEL:       stageName(v, gTtStage); putItem(b, c, "LEVEL", v); break;
+                    case TTRIAL:      stageName(v, gTtStage); putItem(b, c, "TIME TRIAL", v); break;
+                    case TTLAPS:      v[0] = (char)('0' + gTtLaps); v[1] = 0; putItem(b, c, "  LAPS", v); break;
+                    case TTTRAFFIC:   v[0] = (char)('0' + gTtTraffic); v[1] = 0; putItem(b, c, "  TRAFFIC", gTtTraffic ? v : "NONE"); break;
+                    case CONT:        putItem(b, c, "CONTINUOUS: ALL 15 STAGES", 0); break;
+                    case CONTTRAFFIC: v[0] = (char)('0' + gContTraffic); v[1] = 0; putItem(b, c, "  TRAFFIC", gContTraffic ? v : "NONE"); break;
+                    case COURSE:      putItem(b, c, "COURSE", config.engine.jap ? "JAPANESE" : config.engine.prototype ? "PROTOTYPE BEACH" : "ARCADE"); break;
 #if CB_MUSIC
-                    else if (i == MUSIC) putItem(b, c, "MUSIC", kTracks[music]);
-                    else if (i == ATTRACT) putItem(b, c, "ATTRACT", kTracks[attract]);
+                    case MUSIC:       putItem(b, c, "MUSIC", kTracks[music]); break;
+                    case ATTRACT:     putItem(b, c, "ATTRACT", kTracks[attract]); break;
 #else
-                    else if (i == MUSIC) putItem(b, c, "MUSIC", "NONE ON THE DISC");
-                    else if (i == ATTRACT) putItem(b, c, "ATTRACT", "NONE ON THE DISC");
+                    case MUSIC:       putItem(b, c, "MUSIC", "NONE ON THE DISC"); break;
+                    case ATTRACT:     putItem(b, c, "ATTRACT", "NONE ON THE DISC"); break;
 #endif
-                    else if (i == TIME) putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]);
-                    else if (i == TRAFFIC) putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]);
-                    else if (i == GEAR) putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)");
-                    else putItem(b, c, "STATUS ROWS", kRows[gShowStatus % 3]);
-                    menuLine(i <= 2 ? 4 + 2 * i : 8 + i, 3, b);
+                    case TIME:        putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]); break;
+                    case TRAFFIC:     putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]); break;
+                    case GEAR:        putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)"); break;
+                    case STEER:       v[0] = (char)('0' + config.controls.steer_speed); v[1] = 0; putItem(b, c, "STEERING SPEED", v); break;
+                    case PEDAL:       v[0] = (char)('0' + config.controls.pedal_speed); v[1] = 0; putItem(b, c, "PEDAL SPEED", v); break;
+                    case GRIP:        putItem(b, c, "GRIPPY TYRES", kOnOff[config.engine.grippy_tyres]); break;
+                    case OFFROAD:     putItem(b, c, "OFF-ROAD", kOnOff[config.engine.offroad]); break;
+                    case BUMPER:      putItem(b, c, "BUMPER", kOnOff[config.engine.bumper]); break;
+                    case TURBO:       putItem(b, c, "TURBO", kOnOff[config.engine.turbo]); break;
+                    case COLOUR:      putItem(b, c, "CAR COLOUR", kColours[config.engine.car_pal % 5]); break;
+                    case VIEWS:       putItem(b, c, "ATTRACT VIEWS", config.engine.new_attract ? "NEW" : "ARCADE"); break;
+                    case OBJECTS:     putItem(b, c, "OBJECTS", config.engine.level_objects ? "ENHANCED" : "ARCADE"); break;
+                    case BUGS:        putItem(b, c, "ARCADE BUGS", config.engine.fix_bugs ? "FIXED" : "KEPT"); break;
+                    case TIMERFIX:    putItem(b, c, "TIMER", config.engine.fix_timer ? "FIXED" : "ARCADE"); break;
+                    default:          putItem(b, c, "STATUS ROWS", kRows[gShowStatus % 3]); break;
+                    }
+                    menuLine(TOP + i - first, 3, b);
                 }
-                if (sel == LEVEL) menuLine(19, 1, "A/START: RACE IT  (ROUTE A = LEFT ROAD)");
-                if (sel == RESTART) menuLine(19, 1, "A/START: A NEW RACE FROM COCONUT BEACH");
-                if (sel == MUSIC) menuLine(19, 1, "MUSIC: THE CD TRACK PLAYS AT ONCE");
-                if (sel == ATTRACT) menuLine(19, 1, "ATTRACT: THE TITLE AND DEMO'S MUSIC");
-                if (sel == TIME || sel == TRAFFIC) menuLine(19, 1, "FROM THE NEXT STAGE ON");
+                if (first > 0) menuLine(TOP - 1, 36, "^");
+                if (first + SHOWN < NITEM) menuLine(TOP + SHOWN, 36, "v");
+                const char* hint = 0;
+                switch (sel)
+                {
+                case RESTART:   hint = "A/START: A NEW RACE FROM COCONUT BEACH"; break;
+                case LEVEL:     hint = "A/START: RACE IT (ROUTE A = LEFT ROAD)"; break;
+                case TTRIAL:    hint = gTtBest[gTtStage] ? "A/START: GO  (THE BEST LAP IS KEPT)" : "A/START: GO  (NO BEST LAP YET)"; break;
+                case CONT:      hint = "A/START: GO  (THE BEST SCORES: 15 STAGES)"; break;
+                case COURSE:    hint = jap ? "FROM THE NEXT RACE STARTED HERE" : "JAPANESE: ITS ROMS ARE NOT IN THE PACK"; break;
+                case MUSIC:     hint = "MUSIC: THE CD TRACK PLAYS AT ONCE"; break;
+                case ATTRACT:   hint = "ATTRACT: THE TITLE AND DEMO'S MUSIC"; break;
+                case TIME: case TRAFFIC: hint = "FROM THE NEXT STAGE ON"; break;
+                case TURBO: case COLOUR: hint = "FROM THE NEXT RACE ON"; break;
+                case OBJECTS: case BUGS: hint = "FROM THE NEXT RACE ON"; break;
+                default: break;
+                }
+                if (hint) menuLine(19, 1, hint);
 #if CB_SAVE
-                {   /* the scores and these settings in the Sega CD's backup RAM: what happened last */
+                {   /* the scores and these settings: what happened last */
                     static const char* const kSave[10] = { "", "SCORES+SETTINGS: READ FROM SEGA CD RAM",
                         "SCORES+SETTINGS: NONE KEPT YET", "SCORES+SETTINGS: KEPT IN SEGA CD RAM",
                         "NOT KEPT: THE SEGA CD'S RAM SAID NO", "NOT KEPT: THE SEGA CD DID NOT ANSWER",
@@ -1354,53 +1492,89 @@ static void optionsMenu()
         if (hit & SEGA_CTRL_UP) { sel = (sel + NITEM - 1) % NITEM; redraw = true; }
         if (hit & SEGA_CTRL_DOWN) { sel = (sel + 1) % NITEM; redraw = true; }
         int d = (hit & SEGA_CTRL_RIGHT) ? 1 : (hit & SEGA_CTRL_LEFT) ? -1 : 0;
-        if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && (sel == RESTART || sel == LEVEL))
-        {
-            start = sel == RESTART ? 0 : stageLevel(stage);
-            break;
-        }
-        if (sel == LEVEL && d) { stage = (stage + 15 + d) % 15; redraw = true; d = 0; }
-        if (!d && (hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel != RESUME) d = 1;   /* A on a setting: the next value */
+        const bool go = (hit & (SEGA_CTRL_A | SEGA_CTRL_START)) != 0;
+        if (go && (sel == RESTART || sel == LEVEL)) { start = sel == RESTART ? 0 : stageLevel(gTtStage); break; }
+        if (go && (sel == TTRIAL || sel == CONT)) { mode = sel; break; }
+        if ((sel == LEVEL || sel == TTRIAL) && d) { gTtStage = (gTtStage + 15 + d) % 15; redraw = true; d = 0; }
+        if (!d && go && sel != RESUME) d = 1;   /* A on a setting: the next value */
         if (d)
         {
-#if CB_MUSIC
-            if (sel == MUSIC)
+            switch (sel)
             {
+#if CB_MUSIC
+            case MUSIC:
                 music = (music + 6 + d) % 6;
                 gMusicReq = music == 5 ? 0 : music + 2;
                 musicService();
-            }
-            if (sel == ATTRACT) { attract = (attract + 6 + d) % 6; gAttractTrack = attract == 5 ? 0 : attract + 2; }
+                break;
+            case ATTRACT: attract = (attract + 6 + d) % 6; gAttractTrack = attract == 5 ? 0 : attract + 2; break;
 #endif
-            if (sel == TIME)
-            {
+            case TIME:
                 time = (time + 5 + d) % 5;
                 config.engine.freeze_timer = time == 4;
                 outrun.freeze_timer = time == 4;
                 if (time < 4) config.engine.dip_time = time;
-            }
-            if (sel == TRAFFIC)
-            {
+                break;
+            case TRAFFIC:
                 traffic = (traffic + 5 + d) % 5;
                 config.engine.disable_traffic = traffic == 4;
                 if (traffic < 4) config.engine.dip_traffic = traffic;
                 else otraffic.disable_traffic();
-            }
-            if (sel == ROWS) gShowStatus = (gShowStatus + 3 + d) % 3;
-            if (sel == GEAR)
+                break;
+            case TTLAPS:      gTtLaps = (gTtLaps + 4 + d) % 5 + 1; break;            /* 1-5 */
+            case TTTRAFFIC:   gTtTraffic = (gTtTraffic + 9 + d) % 9; break;          /* 0-8 */
+            case CONTTRAFFIC: gContTraffic = (gContTraffic + 9 + d) % 9; break;
+            case COURSE:
             {
+                int cv = config.engine.jap ? 2 : config.engine.prototype ? 1 : 0;
+                cv = (cv + (jap ? 3 : 2) + d) % (jap ? 3 : 2);
+                config.engine.prototype = cv == 1; config.engine.jap = cv == 2;
+                break;
+            }
+            case GEAR:
                 autoGear = !autoGear;
                 config.controls.gear = autoGear ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
+                break;
+            case STEER: config.controls.steer_speed = (config.controls.steer_speed + 8 + d) % 9 + 1;
+                        oinputs.set_speeds(); break;
+            case PEDAL: config.controls.pedal_speed = (config.controls.pedal_speed + 8 + d) % 9 + 1;
+                        oinputs.set_speeds(); break;
+            case GRIP:    config.engine.grippy_tyres ^= 1; break;
+            case OFFROAD: config.engine.offroad ^= 1; break;
+            case BUMPER:  config.engine.bumper ^= 1; break;
+            case TURBO:   config.engine.turbo ^= 1; break;
+            case COLOUR:  config.engine.car_pal = (config.engine.car_pal + 5 + d) % 5; oferrari.apply_options(); break;
+            case VIEWS:   config.engine.new_attract ^= 1; break;
+            case OBJECTS: config.engine.level_objects ^= 1; break;
+            case BUGS:    config.engine.fix_bugs = config.engine.fix_bugs_backup = !config.engine.fix_bugs; break;
+            case TIMERFIX: config.engine.fix_timer ^= 1; break;
+            case ROWS:    gShowStatus = (gShowStatus + 3 + d) % 3; break;
+            default: break;
             }
             redraw = true;
         }
         if (hit & SEGA_CTRL_B) break;
-        if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && sel == RESUME) break;
+        if (go && sel == RESUME) break;
     }
 #if CB_SAVE
     cb_save_scores();                       /* (writes only when a setting changed) */
 #endif
-    if (start >= 0) startRace((uint8_t)start);
+    if (start >= 0 || mode >= 0)
+        outrun.select_course(config.engine.jap != 0, config.engine.prototype != 0);   /* COURSE: the next race's */
+    if (start >= 0)
+    {
+        outrun.cannonball_mode = Outrun::MODE_ORIGINAL;
+        outrun.freeze_timer = config.engine.freeze_timer;
+        startRace((uint8_t)start);
+    }
+    else if (mode == TTRIAL) startTimeTrial();
+    else if (mode == CONT)
+    {
+        outrun.cannonball_mode = Outrun::MODE_CONT;
+        outrun.custom_traffic = (uint8_t)gContTraffic;
+        outrun.freeze_timer = config.engine.freeze_timer;
+        startRace(0);
+    }
     gStartHeld = -1;                        /* not again until START is let go (no wait for the buttons: B is the
                                                accelerator, held through the window) */
 #if CB_ORDBG
@@ -1496,6 +1670,12 @@ int main()
 #if CB_FX
     g_fx = fxInit();                                        /* the FPGA renderer core (fpga/orfx)? */
     CD_STATE(g_fx ? 0x4B60 : 0x4B6F);                       /* 4B60: it draws; 4B6F: no core, the SH2s draw */
+#endif
+#if CB_PWM
+    pwm_sound_setup(roms.pcm.rom, roms.pcm.length);        /* V18: the arcade's sound program, on the slave */
+    while (MARS_SYS_COMM4) {}
+    MARS_SYS_COMM4 = MARS_CMD_SND_START;
+    while (MARS_SYS_COMM4) {}
 #endif
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);
@@ -1614,6 +1794,13 @@ int main()
             fxPadSum += t0 - tPad;
 #endif
             cb_tick(pad);
+#if CB_MENU
+            modeBack();
+#endif
+#if CB_PWM
+            pwm_sound_engine(osoundint.engine_data);    /* the engine's note and the traffic, as the H-interrupt sent them */
+            pwm_sound_mute(inAttract());                /* the arcade's attract mode is silent */
+#endif
             tickSum += now() - t0; tickN++;
 #if CB_FX
             const uint32_t tMus = now();
@@ -1636,6 +1823,9 @@ int main()
             menuReq = false;
 #if CB_FX
             if (g_fx) { fx_plain_screen(); fxShown = false; }   /* (the window draws plain pages) */
+#endif
+#if CB_PWM
+            pwm_sound_mute(true);
 #endif
             optionsMenu();
             lastTick = gFrameIndex;         /* the game goes on from where it stopped */

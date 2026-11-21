@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "cb_core.hpp"
+#include "../port/32x/pwm_sound.hpp"
+#include "roms.hpp"
+#include "engine/audio/osoundint.hpp"
 #include "engine/outrun.hpp"
 #include "engine/oinitengine.hpp"
 #include "engine/oroad.hpp"
@@ -80,6 +83,13 @@ static void render_and_check(int n, const char* dir)
     }
 }
 
+void cb_sound_command(uint8_t cmd)          /* the game's sound command: the music's to the CD (not here), the rest to OSound */
+{
+    cb_last_sound = cmd;
+    if (cmd != 0x81 && cmd != 0x82 && cmd != 0x83 && cmd != 0x85 && cmd != 0xA5 && cmd != 0x80)
+        pwm_sound_command(cmd);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) { printf("usage: cb_host OUTRUN.PAK [frames]\n"); return 1; }
@@ -102,6 +112,10 @@ int main(int argc, char** argv)
     const char* dir = argc > 3 ? argv[3] : 0;      // folder for pictures (every 2 s)
     int frames = argc > 2 ? atoi(argv[2]) : 30 * 120;
 
+    /* CB_SOUND_WAV=out.wav: the 32X's PWM sound (port/32x/pwm_sound.cpp: OSound + the SegaPCM mixer), 16 kHz mono */
+    FILE* wav = getenv("CB_SOUND_WAV") ? fopen(getenv("CB_SOUND_WAV"), "wb") : 0;
+    uint32_t wav_n = 0; double ticks = 0; int peak_s = 0;
+    if (wav) { uint8_t h[44] = {0}; fwrite(h, 1, 44, wav); pwm_sound_setup(roms.pcm.rom, roms.pcm.length); }
     int last_state = -1;
     for (int i = 0; i < frames; i++)
     {
@@ -115,6 +129,17 @@ int main(int argc, char** argv)
             if (t == 30 * 20) { outrun.start_level = (uint8_t)strtol(e, 0, 0); outrun.game_state = GS_INIT_GAME; printf("start level %s\n", e); }
         cb_tick(pad);
         render_and_check(i, (dir && i % 60 == 0) ? dir : 0);
+        if (wav)
+        {
+            pwm_sound_engine(osoundint.engine_data);
+            for (ticks += 125.0 / 30; ticks >= 1; ticks--)
+            {
+                int16_t b[128]; int p = pwm_host_block(b);
+                if (p > peak_s) peak_s = p;
+                fwrite(b, 2, 128, wav); wav_n += 128;
+            }
+            if (i % 30 == 0) { printf("  sound: peak %d (the PWM's clip 357)\n", peak_s); peak_s = 0; }
+        }
 
         if (outrun.game_state != last_state || i % 30 == 0)
         {
@@ -124,6 +149,15 @@ int main(int argc, char** argv)
                    (unsigned)ostats.time_counter, cb_last_sound);
             last_state = outrun.game_state;
         }
+    }
+    if (wav)
+    {
+        uint32_t d = wav_n * 2; uint8_t h[44] = {'R','I','F','F'};
+        uint32_t v[] = { 36 + d }; memcpy(h + 4, v, 4); memcpy(h + 8, "WAVEfmt ", 8);
+        uint32_t f[] = { 16 }; memcpy(h + 16, f, 4); uint16_t t[] = { 1, 1 }; memcpy(h + 20, t, 4);
+        uint32_t r[] = { 16000, 32000 }; memcpy(h + 24, r, 8); uint16_t b[] = { 2, 16 }; memcpy(h + 32, b, 4);
+        memcpy(h + 36, "data", 4); memcpy(h + 40, &d, 4);
+        fseek(wav, 0, SEEK_SET); fwrite(h, 1, 44, wav); fclose(wav);
     }
     printf("palette slots per frame (both SH2s): max %d, average %d, colours without a slot: %d (%d frames)\n",
            colours_max, colours_n ? colours_sum / colours_n : 0, overflows, colours_n);

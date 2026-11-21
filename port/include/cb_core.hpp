@@ -13,11 +13,14 @@ enum
     PACK_Z80,           // sound program (music/effect data), 64 KB
     PACK_PCM,           // sound samples, 384 KB
     PACK_ROADRUNS,      // (version 2) road rows as runs: 16 words per row (render_cd32x.cpp)
+    PACK_JROM0,         // (version 3, optional) the Japanese main program ROM, 256 KB (the Japanese course)
+    PACK_JROM1,         // (version 3, optional) the Japanese sub program ROM, 256 KB
     PACK_COUNT
 };
 
 bool cb_init(const uint8_t* pack);      // pack = OUTRUN.PAK in memory (the RAM cart)
 void cb_tick(uint16_t pad);             // one 30 fps frame of game logic; pad = SEGA_CTRL_* bits
+void cb_menu_return();                  // the game went back to Cannonball's menu (weak default: nothing)
 void cb_sound_command(uint8_t cmd);     // the game asked for a sound (weak default: remember it)
 void cb_load_scores();                  // the game's start: the kept scores over the default table (weak: nothing)
 void cb_save_scores();                  // a new score was entered (weak: nothing)

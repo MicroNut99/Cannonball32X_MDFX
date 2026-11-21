@@ -120,9 +120,20 @@ def main():
         struct.pack_into('>16H', runs, r * 32, *ent)
 
     sections = [rom0, rom1, tconv, roads, sconv, z80, pcm, runs]
+    # (version 3, optional) the Japanese program ROMs (Cannonball's roms.cpp load_japanese_roms): the Japanese
+    # course. Only when all eight are in the folder; the options window's COURSE offers JAPANESE then.
+    jfiles0 = [("epr-10380.133", 0x00000, 0x10000, 0xe339e87a), ("epr-10382.118", 0x00001, 0x10000, 0x65248dd5),
+               ("epr-10381.132", 0x20000, 0x10000, 0xbe8c412b), ("epr-10383.117", 0x20001, 0x10000, 0xdcc586e7)]
+    jfiles1 = [("epr-10327.76", 0x00000, 0x10000, 0xda99d855), ("epr-10329.58", 0x00001, 0x10000, 0xfe0fa5e2),
+               ("epr-10328.75", 0x20000, 0x10000, 0x3c0e9a7f), ("epr-10330.57", 0x20001, 0x10000, 0x59786e99)]
+    if all(os.path.exists(os.path.join(src, f[0])) for f in jfiles0 + jfiles1):
+        sections += [load(src, 0x40000, jfiles0, 2), load(src, 0x40000, jfiles1, 2)]
+        print("Japanese program ROMs: in the pack (the Japanese course)")
+    else:
+        print("Japanese program ROMs: not in the folder (no Japanese course; optional)")
     head = 12 + 8 * len(sections)
     out = bytearray(head)
-    struct.pack_into('>4sII', out, 0, b'OUTR', 2, len(sections))
+    struct.pack_into('>4sII', out, 0, b'OUTR', 3 if len(sections) > 8 else 2, len(sections))
     for n, s in enumerate(sections):
         while len(out) % 16: out.append(0)
         struct.pack_into('>II', out, 12 + n * 8, len(out), len(s))

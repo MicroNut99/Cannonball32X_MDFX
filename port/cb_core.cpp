@@ -143,6 +143,7 @@ void Config::set_fps(int fps)
    (port/32x/main_32x.cpp, CB_SAVE). The PC builds keep nothing. */
 void __attribute__((weak)) cb_load_scores() {}
 void __attribute__((weak)) cb_save_scores() {}
+void __attribute__((weak)) cb_menu_return() {}
 void Config::load_scores(bool original_mode) { cb_load_scores(); }
 void Config::save_scores(bool original_mode) { cb_save_scores(); }
 
@@ -218,7 +219,7 @@ Roms roms;
 Roms::Roms()  { rom0p = &rom0; rom1p = &rom1; jap_rom_status = -1; }
 Roms::~Roms() {}
 bool Roms::load_revb_roms(bool) { return true; }        // cb_init() sets the pointers
-bool Roms::load_japanese_roms() { return false; }
+bool Roms::load_japanese_roms() { return roms.j_rom0.loaded && roms.j_rom1.loaded; }
 int  Roms::load_pcm_rom(bool)   { return 0; }
 bool Roms::load_ym_data(const char*) { return false; }
 
@@ -294,6 +295,9 @@ bool cb_init(const uint8_t* pack)
     }
     pack_section(pack, PACK_Z80, &roms.z80);
     pack_section(pack, PACK_PCM, &roms.pcm);
+    if (be32(pack + 8) > PACK_JROM1                       // the Japanese course, when the pack has its ROMs
+        && pack_section(pack, PACK_JROM0, &roms.j_rom0))
+        pack_section(pack, PACK_JROM1, &roms.j_rom1);       // (RomLoader::loaded says they are there)
     if (!ok)
         return false;
 
@@ -336,7 +340,8 @@ void cb_tick(uint16_t pad)
             state = STATE_GAME;
             break;
 
-        default:                                // no menu on the 32X (yet)
+        default:                                // Cannonball's menu: the 32X's is the options window
+            if (state == STATE_INIT_MENU) cb_menu_return();     // (a time trial ended: its best lap, the arcade's mode)
             state = STATE_INIT_GAME;
             break;
     }

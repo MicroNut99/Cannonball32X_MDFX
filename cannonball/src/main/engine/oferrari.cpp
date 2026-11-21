@@ -119,6 +119,17 @@ void OFerrari::init(oentry *f, oentry *p1, oentry *p2, oentry *s)
     ferrari_pal = FERRARI_PALETTES[config.engine.car_pal];
 }
 
+// CD32X: the options window's TURBO and CAR COLOUR (init()'s lines), without resetting the car
+void OFerrari::apply_options()
+{
+    torque_lookup[0x1F] = config.engine.turbo ? 0x558 : 0x66C;
+    int size = sizeof(FERRARI_PALETTES)/sizeof(FERRARI_PALETTES[0]);
+    if (config.engine.car_pal >= size)
+        config.engine.car_pal = 0;
+    ferrari_pal = FERRARI_PALETTES[config.engine.car_pal];
+    set_ferrari_palette();
+}
+
 // Reset all values relating to car speed, revs etc.
 // Source: 0x61F2
 void OFerrari::reset_car()

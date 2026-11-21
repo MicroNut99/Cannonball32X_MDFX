@@ -478,6 +478,24 @@ an instruction or two before the read, the interrupt had not counted it yet and 
 one wait came out negative. `now()` now reads the timer's overflow flag with the count. Numbers only - nothing in
 the game uses that clock - but a wrong number on the instrument is a wrong finding waiting to be made.
 
+## V18: what Cannonball has and the port did not (20 Nov, the owner: "Add all missing")
+
+| Missing before | V18 |
+|---|---|
+| The arcade's sound program: engine note, traffic passing, tyre squeal, crowd (2 loops), waves, safety zone, voices, crashes | `port/32x/pwm_sound.cpp`: Cannonball's OSound (unchanged) + a SegaPCM mixer on the **slave**, DMA 1 interrupt, out of the 32X **PWM** (OpenLara's console-proven SFX-2 way). 16 kHz, one 128-sample block per OSound tick (125 Hz), the PWM at 32 kHz. The FM effects (signals, checkpoint ding, beeps, coin) stay on the Sega CD's PCM pack; the music stays on CD; the music commands never reach OSound |
+| Time Trial | options window: TIME TRIAL < stage >, LAPS 1-5, TRAFFIC 0-8; Cannonball's own mode (MODE_TTRIAL, booted as its TTrial does); the best lap per stage kept with the settings |
+| Continuous mode (15 stages) | CONTINUOUS, its TRAFFIC 0-8; back to the arcade's mode at its attract mode (the arcade's score table reloaded: the continuous game's are not kept) |
+| Course choice | COURSE < ARCADE / PROTOTYPE BEACH / JAPANESE >; Japanese only when `tools/pack_outrun.py` finds its eight program ROMs (pack version 3, sections 8-9) |
+| Handling, car colour | GRIPPY TYRES, OFF-ROAD, BUMPER, TURBO, CAR COLOUR (5) |
+| Controls | STEERING SPEED, PEDAL SPEED 1-9 (at once) |
+| Engine switches | ATTRACT VIEWS (new/arcade), OBJECTS (enhanced/arcade), ARCADE BUGS (fixed/kept), TIMER (arcade/fixed) |
+
+The save record is 'S2' (165 payload words: V12's 142, then the options and the 15 best laps); an 'S1' record is read.
+Checked: the PC (`CB_SOUND_WAV=x.wav ./cb_host`: sound in the attract mode and the race, peaks 30-105 of the
+PWM's 357 at >>8); ares at console timing (`ARES_PWM_LOG=1`: the PWM moves in the race, 6-8 channels on, the
+engine pitch follows; TIME TRIAL from the window: music select, TIME TO BEAT, the lap timer; CONTINUOUS starts a
+race). Not on the console. Not possible on the 32X: widescreen, hi-res, 60 fps, the cabinet's motor and diagnostics.
+
 ## V15: the scores and the settings on the EverDrive's SD card (13 Nov, at the owner's request)
 
 The game never writes the card. It writes the cart's battery RAM (bank 31), and the EverDrive's menu keeps

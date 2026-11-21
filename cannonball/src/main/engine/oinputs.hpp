@@ -16,6 +16,8 @@
 class OInputs
 {
 public:
+    void set_speeds()                   // CD32X: the options window's steering and pedal speeds, at once
+    { steering_inc = config.controls.steer_speed; acc_inc = brake_inc = config.controls.pedal_speed * 4; }
 
     const static uint8_t BRAKE_THRESHOLD1 = 0x80;
     const static uint8_t BRAKE_THRESHOLD2 = 0xA0;

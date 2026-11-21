@@ -24,6 +24,7 @@
 class OFerrari
 {
 public:
+    void apply_options();               // CD32X: the options window's TURBO and CAR COLOUR, at once
     // Ferrari Sprite Object
     oentry *spr_ferrari;
 
