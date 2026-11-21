@@ -70,7 +70,7 @@ void Config::load()
 
     sound.enabled = 1;
     sound.rate = 44100;
-    sound.advertise = 1;
+    sound.advertise = 0;                // the attract mode silent (the options window: ATTRACT SOUND)
     sound.preview = 1;
     sound.fix_samples = 1;
     sound.music_timer = MUSIC_TIMER;
@@ -163,16 +163,22 @@ enum
     PAD_Z = 0x0100, PAD_Y = 0x0200, PAD_X = 0x0400, PAD_MODE = 0x0800
 };
 
+int __attribute__((weak)) cb_pad_layout = 0;
 void Input::set_pad(uint16_t pad)
 {
     keys[LEFT]      = (pad & PAD_LEFT) != 0;
     keys[RIGHT]     = (pad & PAD_RIGHT) != 0;
     keys[UP]        = (pad & PAD_UP) != 0;
     keys[DOWN]      = (pad & PAD_DOWN) != 0;
-    keys[ACCEL]     = (pad & PAD_B) != 0;           // B accelerate
-    keys[BRAKE]     = (pad & PAD_A) != 0;           // A brake
-    keys[GEAR1]     = (pad & PAD_C) != 0;           // C gear low/high
-    keys[GEAR2]     = false;
+    // the options window's BUTTONS (cb_pad_layout): 0 B gas, A brake, C gear; 1 A gas, B brake, C gear;
+    // 2 C gas, B brake, A gear. GEAR SEPARATE (X low, Y high) and HOLD (the gear button held = low) as Cannonball's
+    const uint16_t gas  = cb_pad_layout == 1 ? PAD_A : cb_pad_layout == 2 ? PAD_C : PAD_B;
+    const uint16_t brk  = cb_pad_layout == 0 ? PAD_A : PAD_B;
+    const uint16_t gear = cb_pad_layout == 2 ? PAD_A : PAD_C;
+    keys[ACCEL]     = (pad & gas) != 0;
+    keys[BRAKE]     = (pad & brk) != 0;
+    keys[GEAR1]     = (pad & (config.controls.gear == config.controls.GEAR_SEPARATE ? (PAD_X | gear) : gear)) != 0;
+    keys[GEAR2]     = (pad & PAD_Y) != 0;
     keys[START]     = (pad & PAD_START) != 0;
     keys[COIN]      = false;                        // free play
     keys[VIEWPOINT] = (pad & PAD_MODE) != 0;

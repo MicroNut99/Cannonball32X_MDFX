@@ -44,6 +44,9 @@ endif
 ifdef CB_MENU
 SHCCFLAGS += -DCB_MENU=$(CB_MENU)
 endif
+ifeq ($(CB_SDSAVE),1)
+SHCCFLAGS += -DCB_SDSAVE=1
+endif
 ifeq ($(CB_PWM),1)
 SHCCFLAGS += -DCB_PWM=1
 PWM_FILES = pwm_sound.cpp $(SRC)/engine/audio/osound.cpp

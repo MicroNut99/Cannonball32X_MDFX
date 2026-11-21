@@ -153,6 +153,8 @@ volatile int32_t gFrameIndex = 0;
    options window's STATUS ROWS sets them, and they are kept with the settings. An old core turns them on (its
    warning is on the upper row). */
 static int gShowStatus = 0;
+int  cb_pad_layout = 0;                     /* V19: cb_core.cpp's Input::set_pad: 0 B gas A brake C gear, 1 A gas B brake,
+                                               2 C gas B brake A gear (X low, Y high for SEPARATE gears: always) */
 static int  gTtStage = 0;                   /* (V18, the options window's) TIME TRIAL / LEVEL's stage, 0-14 */
 static int  gTtLaps = 3, gTtTraffic = 3, gContTraffic = 3;
 static uint16_t gTtBest[15];                /* the best lap of each stage (the engine's counter; 0: none yet) */
@@ -1141,7 +1143,8 @@ static void svPack(uint16_t* p)
                       (e.fix_bugs ? 0x200 : 0) | (e.fix_timer ? 0x400 : 0) | (e.prototype ? 0x800 : 0) | (e.jap ? 0x1000 : 0));
     *p++ = (uint16_t)((config.controls.steer_speed & 15) | (config.controls.pedal_speed & 15) << 4 |
                       (gTtLaps & 15) << 8 | (gTtTraffic & 15) << 12);
-    *p++ = (uint16_t)((gContTraffic & 15) | (gTtStage & 15) << 4);
+    *p++ = (uint16_t)((gContTraffic & 15) | (gTtStage & 15) << 4 | (config.controls.gear & 3) << 8 |
+                      (cb_pad_layout & 3) << 10 | (config.sound.advertise ? 0x1000 : 0) | 0x2000);
     for (int i = 0; i < 15; i++) *p++ = gTtBest[i];
 }
 static void svUnpack(const uint16_t* p, int len = SV_PAY)
@@ -1180,6 +1183,12 @@ static void svUnpack(const uint16_t* p, int len = SV_PAY)
     v = (x[1] >> 12) & 15; if (v <= 8) gTtTraffic = v;
     v = x[2] & 15; if (v <= 8) gContTraffic = v;
     v = (x[2] >> 4) & 15; if (v <= 14) gTtStage = v;
+    if (x[2] & 0x2000)                      /* (V19's: the gear's four modes, the buttons, the attract sound) */
+    {
+        config.controls.gear = (x[2] >> 8) & 3;
+        v = (x[2] >> 10) & 3; cb_pad_layout = v <= 2 ? v : 0;
+        config.sound.advertise = (x[2] & 0x1000) ? 1 : 0;
+    }
     for (int i = 0; i < 15; i++) gTtBest[i] = x[3 + i];
 }
 static bool svCmd(uint16_t cmd) { cdCmd(cmd); return MARS_SYS_COMM0 == 0; }
@@ -1191,8 +1200,12 @@ static void svDone(int state)
 }
 
 #if CB_EDCD
+#ifndef CB_SDSAVE
+#define CB_SDSAVE 0                         /* V19 (the owner: "SD card scores can be dropped"): the Sega CD's RAM */
+#endif
 static bool svSdThere()
 {
+    if (!CB_SDSAVE) return false;           /* (the stack has no 74/75 then: never asked) */
     if (gSaveSd < 0)
     {
         MARS_SYS_COMM2 = 0x8000;            /* only ask: no copy, no park */
@@ -1377,7 +1390,7 @@ static void modeBack()                      /* after each tick: a continuous gam
 static void optionsMenu()
 {
     enum { RESUME, RESTART, LEVEL, TTRIAL, TTLAPS, TTTRAFFIC, CONT, CONTTRAFFIC, COURSE, MUSIC, ATTRACT, TIME, TRAFFIC,
-           GEAR, STEER, PEDAL, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
+           GEAR, BUTTONS, STEER, PEDAL, SOUNDS, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
     enum { TOP = 4, SHOWN = 15 };           /* the list: rows 4-18 */
     static const char* const kRows[3] = { "OFF", "ON", "ON + TIMES" };
     int sel = 0, first = 0;
@@ -1389,8 +1402,10 @@ static void optionsMenu()
 #endif
     int time = config.engine.freeze_timer ? 4 : config.engine.dip_time & 3;
     int traffic = config.engine.disable_traffic ? 4 : config.engine.dip_traffic & 3;
-    bool autoGear = config.controls.gear == config.controls.GEAR_AUTO;
-    uint16_t prev = (uint16_t)(menuPad() | SEGA_CTRL_START);   /* what is held now (B: the accelerator) counts once let go */
+    static const char* const kGears[4] = { "MANUAL: C TOGGLES", "MANUAL: HOLD C = LOW", "MANUAL: X LOW, Y HIGH",
+                                           "AUTOMATIC" };
+    static const char* const kButtons[3] = { "B GAS, A BRAKE, C GEAR", "A GAS, B BRAKE, C GEAR", "C GAS, B BRAKE, A GEAR" };
+    uint16_t prev = (uint16_t)(menuPad() | SEGA_CTRL_START);   /* what is held now (the accelerator) counts once let go */
     bool redraw = true;
     int32_t mark = gFrameIndex;
 #if CB_ORDBG
@@ -1431,7 +1446,9 @@ static void optionsMenu()
 #endif
                     case TIME:        putItem(b, c, "TIME", time == 4 ? "INFINITE" : kLevels[time]); break;
                     case TRAFFIC:     putItem(b, c, "TRAFFIC", traffic == 4 ? "NONE" : kLevels[traffic]); break;
-                    case GEAR:        putItem(b, c, "GEAR", autoGear ? "AUTOMATIC" : "MANUAL (C)"); break;
+                    case GEAR:        putItem(b, c, "GEAR", kGears[config.controls.gear & 3]); break;
+                    case BUTTONS:     putItem(b, c, "BUTTONS", kButtons[cb_pad_layout % 3]); break;
+                    case SOUNDS:      putItem(b, c, "ATTRACT SOUND", config.sound.advertise ? "ON" : "OFF"); break;
                     case STEER:       v[0] = (char)('0' + config.controls.steer_speed); v[1] = 0; putItem(b, c, "STEERING SPEED", v); break;
                     case PEDAL:       v[0] = (char)('0' + config.controls.pedal_speed); v[1] = 0; putItem(b, c, "PEDAL SPEED", v); break;
                     case GRIP:        putItem(b, c, "GRIPPY TYRES", kOnOff[config.engine.grippy_tyres]); break;
@@ -1461,6 +1478,8 @@ static void optionsMenu()
                 case ATTRACT:   hint = "ATTRACT: THE TITLE AND DEMO'S MUSIC"; break;
                 case TIME: case TRAFFIC: hint = "FROM THE NEXT STAGE ON"; break;
                 case TURBO: case COLOUR: hint = "FROM THE NEXT RACE ON"; break;
+                case SOUNDS:    hint = "THE DEMO DRIVE'S ENGINE AND EFFECTS"; break;
+                case GEAR:      hint = config.controls.gear == 2 ? "X/Y: A 6-BUTTON PAD (C: LOW TOO)" : 0; break;
                 case OBJECTS: case BUGS: hint = "FROM THE NEXT RACE ON"; break;
                 default: break;
                 }
@@ -1531,10 +1550,9 @@ static void optionsMenu()
                 config.engine.prototype = cv == 1; config.engine.jap = cv == 2;
                 break;
             }
-            case GEAR:
-                autoGear = !autoGear;
-                config.controls.gear = autoGear ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
-                break;
+            case GEAR:    config.controls.gear = (config.controls.gear + 4 + d) % 4; break;
+            case BUTTONS: cb_pad_layout = (cb_pad_layout + 3 + d) % 3; break;
+            case SOUNDS:  config.sound.advertise ^= 1; break;
             case STEER: config.controls.steer_speed = (config.controls.steer_speed + 8 + d) % 9 + 1;
                         oinputs.set_speeds(); break;
             case PEDAL: config.controls.pedal_speed = (config.controls.pedal_speed + 8 + d) % 9 + 1;
@@ -1799,7 +1817,7 @@ int main()
 #endif
 #if CB_PWM
             pwm_sound_engine(osoundint.engine_data);    /* the engine's note and the traffic, as the H-interrupt sent them */
-            pwm_sound_mute(inAttract());                /* the arcade's attract mode is silent */
+            pwm_sound_mute(inAttract() && !config.sound.advertise);   /* the attract mode: ATTRACT SOUND */
 #endif
             tickSum += now() - t0; tickN++;
 #if CB_FX
