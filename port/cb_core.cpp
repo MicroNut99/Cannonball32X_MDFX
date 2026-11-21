@@ -180,7 +180,9 @@ void Input::set_pad(uint16_t pad)
     keys[GEAR1]     = (pad & (config.controls.gear == config.controls.GEAR_SEPARATE ? (PAD_X | gear) : gear)) != 0;
     keys[GEAR2]     = (pad & PAD_Y) != 0;
     keys[START]     = (pad & PAD_START) != 0;
-    keys[COIN]      = false;                        // free play
+    // CREDITS < COINS >: Z is the coin slot; C too outside a race (a 3-button pad)
+    keys[COIN]      = !config.engine.freeplay && ((pad & PAD_Z) ||
+                      ((pad & PAD_C) && (outrun.game_state < GS_START1 || outrun.game_state > GS_BONUS)));
     keys[VIEWPOINT] = (pad & PAD_MODE) != 0;
     keys[PAUSE]     = false;
     keys[STEP]      = false;

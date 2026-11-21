@@ -1094,7 +1094,7 @@ static void musicService()                  /* after each tick: one CD command a
 #define CD_CMD_BRAM_SAVE      59            /* COMM12 = 1: written */
 /* V18: 'S2' adds 18 words after the attract track (the options of V18, the time trials' best laps); an 'S1' record
    (V12-V17) is still read, its new settings left as they are. */
-enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY1 = SV_SCORES * 7 + 2, SV_EXTRA = 18, SV_PAY = SV_PAY1 + SV_EXTRA,
+enum { SV_SCORES = OHiScore::NO_SCORES, SV_PAY1 = SV_SCORES * 7 + 2, SV_EXTRA18 = SV_PAY1 + 18, SV_EXTRA = 20, SV_PAY = SV_PAY1 + SV_EXTRA,
        SV_WORDS = 3 + SV_PAY + 2 };
 enum { SV_NONE, SV_READ, SV_NOFILE, SV_WRITTEN, SV_REFUSED, SV_NOANSWER, SV_SD_READ, SV_SD_NONE, SV_SD_WRITTEN, SV_SD_FAILED };
 /* V15: on the Mega EverDrive PRO the record goes to the EverDrive's SD card instead - its battery RAM (bank 31),
@@ -1140,12 +1140,16 @@ static void svPack(uint16_t* p)
     const engine_settings_t& e = config.engine;
     *p++ = (uint16_t)((e.grippy_tyres ? 1 : 0) | (e.offroad ? 2 : 0) | (e.bumper ? 4 : 0) | (e.turbo ? 8 : 0) |
                       (e.car_pal & 7) << 4 | (e.new_attract ? 0x80 : 0) | (e.level_objects ? 0x100 : 0) |
-                      (e.fix_bugs ? 0x200 : 0) | (e.fix_timer ? 0x400 : 0) | (e.prototype ? 0x800 : 0) | (e.jap ? 0x1000 : 0));
+                      (e.fix_bugs ? 0x200 : 0) | (e.fix_timer ? 0x400 : 0) | (e.prototype ? 0x800 : 0) | (e.jap ? 0x1000 : 0) |
+                      (e.hiscore_delete ? 0x2000 : 0) | (e.freeplay ? 0 : 0x4000) | (e.randomgen ? 0 : 0x8000));
     *p++ = (uint16_t)((config.controls.steer_speed & 15) | (config.controls.pedal_speed & 15) << 4 |
                       (gTtLaps & 15) << 8 | (gTtTraffic & 15) << 12);
     *p++ = (uint16_t)((gContTraffic & 15) | (gTtStage & 15) << 4 | (config.controls.gear & 3) << 8 |
-                      (cb_pad_layout & 3) << 10 | (config.sound.advertise ? 0x1000 : 0) | 0x2000);
+                      (cb_pad_layout & 3) << 10 | (config.sound.advertise ? 0x1000 : 0) | 0x2000 |
+                      (config.sound.preview ? 0x4000 : 0));
     for (int i = 0; i < 15; i++) *p++ = gTtBest[i];
+    *p++ = (uint16_t)config.sound.music_timer;          /* (V21) the music select's and the name entry's seconds, BCD */
+    *p++ = (uint16_t)config.engine.hiscore_timer;
 }
 static void svUnpack(const uint16_t* p, int len = SV_PAY)
 {
@@ -1170,7 +1174,7 @@ static void svUnpack(const uint16_t* p, int len = SV_PAY)
 #ifdef SV_ATTRACT
     if (p[1] == 0 || (p[1] >= 2 && p[1] <= 6)) SV_ATTRACT = (int16_t)p[1];
 #endif
-    if (len < SV_PAY) return;
+    if (len < SV_EXTRA18) return;
     engine_settings_t& e = config.engine;
     e.grippy_tyres = x[0] & 1; e.offroad = (x[0] & 2) != 0; e.bumper = (x[0] & 4) != 0; e.turbo = (x[0] & 8) != 0;
     e.car_pal = (x[0] >> 4) & 7; if (e.car_pal > 4) e.car_pal = 0;
@@ -1188,7 +1192,14 @@ static void svUnpack(const uint16_t* p, int len = SV_PAY)
         config.controls.gear = (x[2] >> 8) & 3;
         v = (x[2] >> 10) & 3; cb_pad_layout = v <= 2 ? v : 0;
         config.sound.advertise = (x[2] & 0x1000) ? 1 : 0;
+        config.sound.preview = (x[2] & 0x4000) ? 1 : 0;
+        e.hiscore_delete = (x[0] & 0x2000) ? 1 : 0;
+        e.freeplay = (x[0] & 0x4000) ? 0 : 1;
+        e.randomgen = (x[0] & 0x8000) ? 0 : 1;
     }
+    if (len < SV_PAY) return;
+    if (x[18] >= 0x10 && x[18] <= 0x99) config.sound.music_timer = (uint8_t)x[18];
+    if (x[19] >= 0x10 && x[19] <= 0x99) e.hiscore_timer = (uint8_t)x[19];
     for (int i = 0; i < 15; i++) gTtBest[i] = x[3 + i];
 }
 static bool svCmd(uint16_t cmd) { cdCmd(cmd); return MARS_SYS_COMM0 == 0; }
@@ -1252,7 +1263,7 @@ void cb_load_scores()                       /* (the default table is in ohiscore
         if (!svCmd(CD_CMD_BRAM_GET)) { svDone(SV_NOANSWER); return; }
         w[i] = MARS_SYS_COMM8;
     }
-    const int len = w[1] == 0x5332 ? SV_PAY : SV_PAY1;    /* 'S2' (V18) or 'S1' (V12-V17) */
+    const int len = w[1] != 0x5332 ? SV_PAY1 : w[2] == SV_EXTRA18 ? SV_EXTRA18 : SV_PAY;   /* 'S1' V12-V17, 'S2' V18-20, V21 */
     const uint32_t h = svHash(w + 3, len);
     if (w[0] != 0x4F52 || (w[1] != 0x5331 && w[1] != 0x5332) || w[2] != len ||
         w[3 + len] != (uint16_t)(h >> 16) || w[4 + len] != (uint16_t)h) { svDone(sd ? SV_SD_NONE : SV_NOFILE); return; }
@@ -1351,6 +1362,13 @@ static char* putItem(char* p, char sel, const char* name, const char* val)
    mode's views, the level objects, the arcade's bugs and timer. A list longer than the window: it scrolls. */
 static const char* const kOnOff[2] = { "OFF", "ON" };
 static const char* const kColours[5] = { "RED", "BLUE", "YELLOW", "GREEN", "CYAN" };
+static void bcd(char* v, uint8_t t) { v[0] = (char)('0' + (t >> 4)); v[1] = (char)('0' + (t & 15)); v[2] = 0; }
+static uint8_t nextTime(uint8_t t, int d)   /* 15, 20, 30, 45, 60, 99 seconds (BCD, as the engine counts them) */
+{
+    static const uint8_t k[6] = { 0x15, 0x20, 0x30, 0x45, 0x60, 0x99 };
+    int i = 0; while (i < 5 && k[i] < t) i++;
+    return k[(i + 6 + d) % 6];
+}
 static void startTimeTrial()
 {
     outrun.cannonball_mode = Outrun::MODE_TTRIAL;
@@ -1390,7 +1408,7 @@ static void modeBack()                      /* after each tick: a continuous gam
 static void optionsMenu()
 {
     enum { RESUME, RESTART, LEVEL, TTRIAL, TTLAPS, TTTRAFFIC, CONT, CONTTRAFFIC, COURSE, MUSIC, ATTRACT, TIME, TRAFFIC,
-           GEAR, BUTTONS, STEER, PEDAL, SOUNDS, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
+           GEAR, BUTTONS, STEER, PEDAL, SOUNDS, PREVIEW, MUSICTIME, CREDITS, RANDOM, NAMETIME, NAMEDEL, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
     enum { TOP = 4, SHOWN = 15 };           /* the list: rows 4-18 */
     static const char* const kRows[3] = { "OFF", "ON", "ON + TIMES" };
     int sel = 0, first = 0;
@@ -1449,6 +1467,12 @@ static void optionsMenu()
                     case GEAR:        putItem(b, c, "GEAR", kGears[config.controls.gear & 3]); break;
                     case BUTTONS:     putItem(b, c, "BUTTONS", kButtons[cb_pad_layout % 3]); break;
                     case SOUNDS:      putItem(b, c, "ATTRACT SOUND", config.sound.advertise ? "ON" : "OFF"); break;
+                    case PREVIEW:     putItem(b, c, "MUSIC SELECT", config.sound.preview ? "PLAYS EACH TRACK" : "WAVES (ARCADE)"); break;
+                    case MUSICTIME:   bcd(v, config.sound.music_timer); putItem(b, c, "MUSIC SELECT TIME", v); break;
+                    case CREDITS:     putItem(b, c, "CREDITS", config.engine.freeplay ? "FREE PLAY" : "COINS (Z, OR C)"); break;
+                    case RANDOM:      putItem(b, c, "TRAFFIC PATTERN", config.engine.randomgen ? "ARCADE" : "RANDOM"); break;
+                    case NAMETIME:    bcd(v, config.engine.hiscore_timer); putItem(b, c, "NAME ENTRY TIME", v); break;
+                    case NAMEDEL:     putItem(b, c, "NAME ENTRY: DELETE", kOnOff[config.engine.hiscore_delete ? 1 : 0]); break;
                     case STEER:       v[0] = (char)('0' + config.controls.steer_speed); v[1] = 0; putItem(b, c, "STEERING SPEED", v); break;
                     case PEDAL:       v[0] = (char)('0' + config.controls.pedal_speed); v[1] = 0; putItem(b, c, "PEDAL SPEED", v); break;
                     case GRIP:        putItem(b, c, "GRIPPY TYRES", kOnOff[config.engine.grippy_tyres]); break;
@@ -1479,6 +1503,9 @@ static void optionsMenu()
                 case TIME: case TRAFFIC: hint = "FROM THE NEXT STAGE ON"; break;
                 case TURBO: case COLOUR: hint = "FROM THE NEXT RACE ON"; break;
                 case SOUNDS:    hint = "THE DEMO DRIVE'S ENGINE AND EFFECTS"; break;
+                case MUSICTIME: hint = "THE ARCADE: 15 SECONDS"; break;
+                case CREDITS:   hint = config.engine.freeplay ? 0 : "A COIN: Z, OR C OUTSIDE A RACE"; break;
+                case RANDOM:    hint = "ARCADE: THE SAME CARS EVERY GAME"; break;
                 case GEAR:      hint = config.controls.gear == 2 ? "X/Y: A 6-BUTTON PAD (C: LOW TOO)" : 0; break;
                 case OBJECTS: case BUGS: hint = "FROM THE NEXT RACE ON"; break;
                 default: break;
@@ -1553,6 +1580,12 @@ static void optionsMenu()
             case GEAR:    config.controls.gear = (config.controls.gear + 4 + d) % 4; break;
             case BUTTONS: cb_pad_layout = (cb_pad_layout + 3 + d) % 3; break;
             case SOUNDS:  config.sound.advertise ^= 1; break;
+            case PREVIEW: config.sound.preview ^= 1; break;
+            case MUSICTIME: config.sound.music_timer = nextTime(config.sound.music_timer, d); break;
+            case NAMETIME:  config.engine.hiscore_timer = nextTime(config.engine.hiscore_timer, d); break;
+            case CREDITS: config.engine.freeplay ^= 1; if (config.engine.freeplay && !ostats.credits) ostats.credits = 1; break;
+            case RANDOM:  config.engine.randomgen ^= 1; break;
+            case NAMEDEL: config.engine.hiscore_delete ^= 1; break;
             case STEER: config.controls.steer_speed = (config.controls.steer_speed + 8 + d) % 9 + 1;
                         oinputs.set_speeds(); break;
             case PEDAL: config.controls.pedal_speed = (config.controls.pedal_speed + 8 + d) % 9 + 1;
