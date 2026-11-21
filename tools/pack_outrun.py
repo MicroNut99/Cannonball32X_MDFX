@@ -126,6 +126,9 @@ def main():
                ("epr-10381.132", 0x20000, 0x10000, 0xbe8c412b), ("epr-10383.117", 0x20001, 0x10000, 0xdcc586e7)]
     jfiles1 = [("epr-10327.76", 0x00000, 0x10000, 0xda99d855), ("epr-10329.58", 0x00001, 0x10000, 0xfe0fa5e2),
                ("epr-10328.75", 0x20000, 0x10000, 0x3c0e9a7f), ("epr-10330.57", 0x20001, 0x10000, 0x59786e99)]
+    # epr-10381.132 is the same chip as Revision B's epr-10381b.132 (both CRC be8c412b): either name will do
+    if not os.path.exists(os.path.join(src, "epr-10381.132")) and os.path.exists(os.path.join(src, "epr-10381b.132")):
+        jfiles0[2] = ("epr-10381b.132",) + jfiles0[2][1:]
     if all(os.path.exists(os.path.join(src, f[0])) for f in jfiles0 + jfiles1):
         sections += [load(src, 0x40000, jfiles0, 2), load(src, 0x40000, jfiles1, 2)]
         print("Japanese program ROMs: in the pack (the Japanese course)")
