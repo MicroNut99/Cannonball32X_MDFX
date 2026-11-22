@@ -721,3 +721,10 @@ then the sum again) FPS 27 / 20 / 20, `E../0`, the picture the same pixel for pi
 Not known: why the slave's reads go wrong (both SH2s on the cart at once; V18's sound interrupt reads samples from
 the cart in the middle of a copy; the console's bus). V22N (no 32X sound) with the rows on would say whether the
 sound is part of it. The other 30 FPS limit is the game's own: LOGIC 18-20 + SEND 8 leaves 5 ms of a 33.3 ms frame.
+
+## V22N on the console (22 Nov, videos 1170-1176): the wrong reads are not the 32X sound's
+
+The disc without the slave's sound, rows on, 386 s, a frame a second: E +40-60 a second at 8-13,000-word pictures
+(FPS 14-28), the arches at 30-35,000 words FPS 4-13 with W.COPY 17-37 ms, light scenes 28-30 with E +0-2; `/9`
+throughout. The same figures as V24 with the sound. So the sound interrupt is not what makes the slave's reads go
+wrong; what is left: both SH2s on the cart at once, or the console's bus. Pictures: nothing stray, nothing missing.
