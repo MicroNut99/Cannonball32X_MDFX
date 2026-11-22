@@ -732,6 +732,34 @@ FAST static uint32_t fx_copy_words(const volatile uint32_t* src, volatile uint32
     return sum;
 }
 
+/* V25: the n words read again and compared with what the frame buffer holds; a long that differs is read from the
+   cart until two reads agree and written. Returns the sum of what the frame buffer holds then. */
+FAST static uint32_t fx_fix_words(const volatile uint32_t* src, volatile uint32_t* dst, uint32_t n)
+{
+    uint32_t sum = 0;
+    for (uint32_t longs = n >> 1; longs; longs--, src++, dst++)
+    {
+        uint32_t a = *src;
+        if (a != *dst)
+        {
+            for (int k = 0; k < 8; k++) { const uint32_t b = *src; if (a == b) break; a = b; }
+            *dst = a;
+        }
+        sum += a;
+    }
+    if (n & 1)
+    {
+        uint16_t a = *(const volatile uint16_t*)src;
+        if (a != *(volatile uint16_t*)dst)
+        {
+            for (int k = 0; k < 8; k++) { const uint16_t b = *(const volatile uint16_t*)src; if (a == b) break; a = b; }
+            *(volatile uint16_t*)dst = a;
+        }
+        sum += (uint32_t)a << 16;
+    }
+    return sum;
+}
+
 FAST static uint32_t fx_sum_words(const volatile uint32_t* src, uint32_t n)    /* the same sum of n words where they are */
 {
     uint32_t sum = 0;
@@ -791,12 +819,20 @@ FAST static void slave_fx_copy()
             }
         }
         else
-        for (int tries = 0; ; tries++)
         {
+            /* V25: a wrong sum no longer copies the whole picture again. The console (V24, 22 Nov, videos 1163-1169)
+               read about one word in 10,000 wrong: a 9,000-word picture was right the first time 4 times in 10, a
+               30,000-word one almost never - copied three times and then not shown (FPS 2-8, E +100 a second).
+               Now the picture is read a second time and compared with the frame buffer, long by long; where the two
+               differ the cart is read until two reads agree, and that goes in. The sum of what stands there then
+               must be the core's (once more if not; then the picture is not shown). */
             sum = fx_copy_words(src, (volatile uint32_t*)(tab + 0x100), words);
-            if (!summed || sum == want) break;
-            (*UNCACHED(&gFxPicErr))++;
-            if (tries == 2) { (*UNCACHED(&gFxPicBad))++; kind = 2; break; }   /* wrong three times: not shown */
+            for (int tries = 0; summed && sum != want; tries++)
+            {
+                (*UNCACHED(&gFxPicErr))++;
+                if (tries == 2) { (*UNCACHED(&gFxPicBad))++; kind = 2; break; }
+                sum = fx_fix_words(src, (volatile uint32_t*)(tab + 0x100), words);
+            }
         }
         if (*UNCACHED(&gFxVerify) && fx_sum_words((const volatile uint32_t*)(tab + 0x100), words) != sum)
             (*UNCACHED(&gFxFbErr))++;       /* (what was read from the cart is not what the frame buffer holds) */
