@@ -1419,13 +1419,25 @@ static void checkpointGuard()
     if (ostats.cur_stage > lastStage)
     {
         lastStage = ostats.cur_stage;
-        wait = 60;                          /* game ticks (30 a second) */
+        wait = 90;                          /* game ticks: 60 for the engine's own, 30 more for the forced marker */
         CP_POST((uint16_t)(0x4B70 | (lastStage & 7)));
     }
     if (wait)
     {
         if (ostats.extend_play_timer > 0) { wait = 0; CP_POST(0x4B78); }
-        else if (--wait == 0) { oinitengine.checkpoint_marker = -1; CP_POST(0x4B7F); }
+        else if (--wait == 30) { oinitengine.checkpoint_marker = -1; CP_POST(0x4B7F); }
+        else if (wait == 0)                 /* the forced marker gave nothing either: add the stage's time here */
+        {
+            oinitengine.checkpoint_marker = 0;
+            if (!outrun.freeze_timer)
+            {
+                ostats.time_counter = outils::bcd_add(ostats.time_counter, outrun.cannonball_mode == Outrun::MODE_CONT
+                                      ? 0x55 : ostats.TIME[(config.engine.dip_time & 3) * 40 + ((uint16_t)oroad.stage_lookup_off < 40 ? oroad.stage_lookup_off : 0)]);
+                if (ostats.time_counter > 0x99) ostats.time_counter = 0x99;
+            }
+            osoundint.queue_sound(sound::YM_CHECKPOINT);
+            CP_POST(0x4B7E);
+        }
     }
 }
 static void modeBack()                      /* after each tick: a continuous game over, its attract mode is the arcade's */
