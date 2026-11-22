@@ -2072,7 +2072,8 @@ int main()
             {
                 fx_show(fxDrawn);
                 fxCopyWords = (fx_rd2(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * ORFX_LT_WORDS) : ORFX_RLE_MAX;
-                *UNCACHED(&gFxVerify) = 1;  /* V17: always - the frame buffer read back after each copy (gFxFbErr) */
+                *UNCACHED(&gFxVerify) = (fxPipe & 4) ? 1 : 0;   /* V24: pipe bit 2 only again (V17-V23: every copy,
+                                               for the stray pixels - a hardware fault, fixed; a whole extra read) */
                 if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
                 fxShown = true;
             }

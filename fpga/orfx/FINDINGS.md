@@ -680,3 +680,27 @@ SH2s draw.
    CD RAM` and the setting as left. `SAID NO` = the Sega CD's RAM has no room for 64 blocks or is not formatted
    (its own screen: the RAM's free blocks). If the Sega CD's RAM cannot be used at all, the next place is the
    EverDrive's bank 31 - a change to the stack's copy and the launcher, for the owner to ask for.
+
+## V23 on the console (22 Nov, the owner's videos 1156-1160 and PXL_20261122_195610475): 8 FPS with the panel up
+
+Checkpoints work (the owner). All five videos have the debug core's panel up (X), which makes every picture plain:
+`PL35840`, not run-length. Read off the screen, a second apart over a minute:
+
+| | read |
+|---|---|
+| FPS | 8-9 (6-11 at the extremes) |
+| FR (the debug core's frame time) | 116.8 ms average, min 29.8, max 1310.7 |
+| LOGIC (a game tick) | 17.1-22.1 ms; two ticks a picture |
+| SEND | 5.3-8.0 ms |
+| W.FPGA | 0.0-0.2 ms: the core is never what we wait for |
+| W.COPY | 45.2-53.9 ms: the slave's copy, after the logic and the send |
+| E | 823 -> 946 in 15 s: about 8 a second at 8 FPS - nearly every picture read wrong once, copied again whole |
+
+The slave's copy of a picture is the frame: about 35,840 words from the cart, again for each wrong sum (E), and
+again from the frame buffer (V17's check, every copy). V12 on the console with plain pictures and none of these
+(kit 10's core, no sum): FPS 19-20, W.COPY 2.5-5.7. Since then the slave also mixes the arcade's sound (V18: the PCM
+samples read from the cart, 16,000 a second per channel).
+
+V24: the frame buffer check only with pipe bit 2 again (the stray pixels were a hardware fault, fixed by the owner).
+Next to measure, panel off (X) with the status rows on (Z): FPS, W.COPY and E on run-length pictures; then V22N
+(no 32X sound) the same way, to see what the slave's mixing costs and whether the wrong reads come with it.
