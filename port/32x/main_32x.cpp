@@ -1723,10 +1723,15 @@ int main()
     CD_STATE(g_fx ? 0x4B60 : 0x4B6F);                       /* 4B60: it draws; 4B6F: no core, the SH2s draw */
 #endif
 #if CB_PWM
-    pwm_sound_setup(roms.pcm.rom, roms.pcm.length);        /* V18: the arcade's sound program, on the slave */
-    while (MARS_SYS_COMM4) {}
-    MARS_SYS_COMM4 = MARS_CMD_SND_START;
-    while (MARS_SYS_COMM4) {}
+    {   /* V18: the arcade's sound program, on the slave. V22: never waits for ever (the owner: a black screen after
+           the core was found) - 4B61 asked, 4B62 the slave answered, 4B63 it did not (then no sound) */
+        pwm_sound_setup(roms.pcm.rom, roms.pcm.length);
+        for (int n = 0; n < 4000000 && MARS_SYS_COMM4; n++) {}
+        CD_STATE(0x4B61);
+        MARS_SYS_COMM4 = MARS_CMD_SND_START;
+        for (int n = 0; n < 20000000 && MARS_SYS_COMM4; n++) {}
+        CD_STATE(MARS_SYS_COMM4 ? 0x4B63 : 0x4B62);
+    }
 #endif
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
     screenAll(0, 0, C_BLUE);

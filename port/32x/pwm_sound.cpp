@@ -178,7 +178,13 @@ void pwm_sound_slave_start()                /* slave: MARS_CMD_SND_START */
     MARS_PWM_CYCLE = (uint16_t)cycle;
     MARS_PWM_CTRL = 0x0185;                                     /* L/R on, DREQ every PWM cycle (OpenLara, Vic's) */
     for (int v = 1; v != gCenter; v++)                          /* slowly to the middle: no click on a real 32X */
-        for (int i = 0; i < 16; i++) { while (MARS_PWM_MONO & 0x8000) {} MARS_PWM_MONO = (uint16_t)v; }
+        for (int i = 0; i < 16; i++)
+        {
+            int k = 0;
+            while ((MARS_PWM_MONO & 0x8000) && ++k < 20000) {}  /* V22: the FIFO full for ever = no PWM: no sound */
+            if (k >= 20000) { MARS_PWM_CTRL = 0; return; }
+            MARS_PWM_MONO = (uint16_t)v;
+        }
 
     for (int i = 0; i < N * MUL; i++) gBuf[0][i] = gBuf[1][i] = (uint16_t)gCenter;
     __asm__ volatile ("" ::: "memory");
