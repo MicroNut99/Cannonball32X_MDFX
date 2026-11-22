@@ -1,3 +1,4 @@
+#include "cb_core.hpp"
 /***************************************************************************
     OutRun Engine Entry Point.
 
@@ -136,9 +137,8 @@ void Outrun::tick(bool tick_frame)
     if (config.fps == 30 && config.tick_fps == 30)
     {
         jump_table();
-        oroad.tick();
-        vint();
-        vint();
+        CB_PROF(5, oroad.tick());
+        CB_PROF(6, vint(); vint());
     }
     // 30/60 FPS Hybrid. (This is the same as the original game)
     // Updates Game Logic 1/2 frames
@@ -249,11 +249,12 @@ void Outrun::jump_table()
             if (tick_frame) check_freeplay_start();
         
         default:
-            if (tick_frame) osprites.tick();                // Address #3 Jump_SetupSprites
-            olevelobjs.do_sprite_routine();                 // replaces calling each sprite individually
+            CB_PROF(0, if (tick_frame) osprites.tick());    // Address #3 Jump_SetupSprites
+            CB_PROF(1, olevelobjs.do_sprite_routine());     // replaces calling each sprite individually
             if (!config.engine.disable_traffic)
-                otraffic.tick();                            // Spawn & Tick Traffic
+                CB_PROF(2, otraffic.tick());                // Spawn & Tick Traffic
             if (tick_frame) oinitengine.init_crash_bonus(); // Initalize crash sequence or bonus code
+            const uint32_t tf_ = cb_prof_now ? cb_prof_now() : 0;
             oferrari.tick();
             if (oferrari.state != OFerrari::FERRARI_END_SEQ)
             {
@@ -268,10 +269,11 @@ void Outrun::jump_table()
                 osmoke.draw_ferrari_smoke(&osprites.jump_table[OSprites::SPRITE_SMOKE1]); // Do Left Hand Smoke
                 osmoke.draw_ferrari_smoke(&osprites.jump_table[OSprites::SPRITE_SMOKE2]); // Do Right Hand Smoke
             }
+            if (cb_prof_now) cb_prof[3] += cb_prof_now() - tf_;
             break;
     }
 
-    osprites.sprite_copy();
+    CB_PROF(4, osprites.sprite_copy());
 
     // Motor Code
     if (tick_frame)

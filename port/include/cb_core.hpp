@@ -26,3 +26,9 @@ void cb_load_scores();                  // the game's start: the kept scores ove
 void cb_save_scores();                  // a new score was entered (weak: nothing)
 extern uint8_t cb_last_sound;
 extern const uint16_t* cb_road_runs;    // PACK_ROADRUNS in the pack
+
+// V26: where a tick's time goes (the status rows, Z twice): 0 the sprites' set-up, 1 the level's objects, 2 traffic,
+// 3 the Ferrari, crash, smoke, 4 the sprite copy, 5 the road, 6 the two vertical interrupts, 7 the rest of cb_tick
+extern uint32_t cb_prof[8];
+extern uint32_t (*cb_prof_now)();
+#define CB_PROF(i, code) do { const uint32_t t_ = cb_prof_now ? cb_prof_now() : 0; code; if (cb_prof_now) cb_prof[i] += cb_prof_now() - t_; } while (0)

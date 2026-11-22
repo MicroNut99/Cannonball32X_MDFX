@@ -93,8 +93,12 @@ $(BUILD)/crt0.o: crt0.s
 $(BUILD)/main_32x.o: main_32x.cpp ordbg.h $(wildcard $(TOP)/port/orfx/*.hpp $(TOP)/fpga/orfx/model/orfx.h)
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
 
+# V26: the engine's hot code runs from SDRAM, not from the cart (a cart word is 8 SH2 clocks, on the bus the slave's
+# picture copy is using): these objects' .text goes into .data.fast, which crt0 copies to SDRAM with .data.
+FASTOBJS ?= oroad
 $(BUILD)/%.o: %.cpp
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
+	@case " $(FASTOBJS) " in *" $(basename $(notdir $@)) "*) $(SHPREFIX)objcopy --rename-section .text=.data.fast $@ ;; esac
 
 clean:
 	make clean -C src-md

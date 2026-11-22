@@ -153,6 +153,7 @@ volatile int32_t gFrameIndex = 0;
    options window's STATUS ROWS sets them, and they are kept with the settings. An old core turns them on (its
    warning is on the upper row). */
 static int gShowStatus = 0;
+static int32_t gProfShow[8];
 int  cb_pad_layout = 0;                     /* V19: cb_core.cpp's Input::set_pad: 0 B gas A brake C gear, 1 A gas B brake,
                                                2 C gas B brake A gear (X low, Y high for SEPARATE gears: always) */
 static int  gTtStage = 0;                   /* (V18, the options window's) TIME TRIAL / LEVEL's stage, 0-14 */
@@ -1785,6 +1786,7 @@ int main()
     MARS_SYS_COMM4 = MARS_CMD_CACHE;
     while (MARS_SYS_COMM4) {}
 
+    cb_prof_now = now;
     if (!cb_init((const uint8_t*)CD_PACK_CART))
     {
         CD_STATE(0x4BE3);                                   /* pack header wrong */
@@ -2053,12 +2055,22 @@ int main()
                     else
                     if (showStatus == 2)        /* the loop's other parts (ms a picture) */
                     {
+                        if (gFrameIndex & 128)      /* V26: every other 2 s - a tick's parts (0.1 ms): sprites'
+                                                       set-up, level objects, traffic, Ferrari, sprite copy, road,
+                                                       the vertical interrupts */
+                        {
+                            static const char nm[7] = { 'S', 'O', 'T', 'F', 'C', 'R', 'V' };
+                            p = b;
+                            for (int i = 0; i < 7; i++) { *p++ = nm[i]; p = putDec(p, gProfShow[i], 3); *p++ = ' '; }
+                            *p = 0;
+                        }
+                        else {
                         p = putStr(b, "PAD"); p = putMs(p, fxPadShow);
                         p = putStr(p, "TOP"); p = putMs(p, fxTopShow);
                         p = putStr(p, "OVL"); p = putMs(p, fxOvlShow);
                         p = putStr(p, "FLP"); p = putMs(p, fxFlipShow);
                         p = putStr(p, "PAL"); p = putMs(p, fxPalShow);
-                        *p = 0;
+                        *p = 0; }
                     }
                     else
                     {
@@ -2148,6 +2160,7 @@ int main()
                 uint32_t dn = drawN ? drawN : 1;
                 secFrame += vsync;
                 fps = pictures; pictures = 0;
+                for (int i = 0; i < 8; i++) { gProfShow[i] = tenthsMs(cb_prof[i] / (tickN ? tickN : 1)); cb_prof[i] = 0; }
                 tickShow = tenthsMs(tickSum / (tickN ? tickN : 1));
                 drawShow = tenthsMs(drawSum / dn);
                 fxSendShow = tenthsMs(fxSendSum / dn); fxWaitShow = tenthsMs(fxWaitSum / dn);

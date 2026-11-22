@@ -38,7 +38,10 @@
 /* The drawing loops run from SDRAM (crt0 copies .data there), not from the cart.
    No signed or variable shifts in them: the SH2 shifts only by 1, 2, 8 or 16 in one
    instruction, GCC turns the others into library calls. */
-#ifdef __32X__
+#if defined(__32X__) && CB_FX
+#define FAST __attribute__((noinline))   /* V26: the FPGA draws - the SH2s' own renderer (the fallback) runs from the
+                                            cart, and its 9.8 KB of SDRAM is the engine's road code's now */
+#elif defined(__32X__)
 #define FAST __attribute__((section(".data.fast"), noinline))
 #else
 #define FAST

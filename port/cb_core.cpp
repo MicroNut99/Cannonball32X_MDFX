@@ -319,6 +319,9 @@ bool cb_init(const uint8_t* pack)
 }
 
 /* Cannonball's tick() (main.cpp) without SDL events and the menu */
+uint32_t cb_prof[8];
+uint32_t (*cb_prof_now)() = 0;
+
 void cb_tick(uint16_t pad)
 {
     frame++;
