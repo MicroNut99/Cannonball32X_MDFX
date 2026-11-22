@@ -143,10 +143,10 @@ int main(int argc, char** argv)
 
         if (outrun.game_state != last_state || i % 30 == 0)
         {
-            printf("frame %5d  state %2d  speed %4u  road_pos %6u  score %08x  time %02x  sound %02x\n",
+            printf("frame %5d  state %2d  speed %4u  road_pos %6u  score %08x  time %02x  stage %d  sound %02x\n",
                    i, outrun.game_state, (unsigned)(oinitengine.car_increment >> 16),
                    (unsigned)(oroad.road_pos >> 16), (unsigned)ostats.score,
-                   (unsigned)ostats.time_counter, cb_last_sound);
+                   (unsigned)ostats.time_counter, ostats.cur_stage, cb_last_sound);
             last_state = outrun.game_state;
         }
     }

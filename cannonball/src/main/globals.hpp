@@ -16,7 +16,10 @@
 const bool DEBUG_LEVEL = false;
 
 // Force AI to play the levels
-const bool FORCE_AI = false;
+#ifndef CB_FORCE_AI
+#define CB_FORCE_AI false
+#endif
+const bool FORCE_AI = CB_FORCE_AI;      // (CD32X: the PC host can drive a race with the attract AI)
 
 // ------------------------------------------------------------------------------------------------
 // General useful stuff
