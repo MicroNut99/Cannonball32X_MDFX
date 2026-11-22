@@ -22,6 +22,7 @@
 #include "engine/ostats.hpp"
 #include "render_cd32x.hpp"
 #include <string.h>
+#include "frontend/config.hpp"
 
 extern uint16_t cd32x_palette[];
 
@@ -112,6 +113,19 @@ int main(int argc, char** argv)
         for (uint32_t i = 0; i < len; i += 2) { uint8_t t = pack[off + i]; pack[off + i] = pack[off + i + 1]; pack[off + i + 1] = t; }
     }
     if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
+    if (const char* c = getenv("CB_CFG"))           // the options window's settings: jap proto arcadeobj keepbugs timerfix time0-3 cont
+    {
+        engine_settings_t& e = config.engine;
+        if (strstr(c, "jap"))      e.jap = roms.j_rom0.loaded ? 1 : 0;
+        if (strstr(c, "proto"))    e.prototype = 1;
+        if (strstr(c, "arcadeobj")) e.level_objects = 0;
+        if (strstr(c, "keepbugs")) e.fix_bugs = e.fix_bugs_backup = false;
+        if (strstr(c, "timerfix")) e.fix_timer = true;
+        if (const char* t = strstr(c, "time")) if (t[4] >= '0' && t[4] <= '3') e.dip_time = t[4] - '0';
+        outrun.select_course(e.jap != 0, e.prototype != 0);
+        printf("cfg %s: jap %d proto %d objects %d bugs %d timer %d time %d\n", c, e.jap, e.prototype, e.level_objects,
+               e.fix_bugs, e.fix_timer, e.dip_time);
+    }
     const char* dir = argc > 3 ? argv[3] : 0;      // folder for pictures (every 2 s)
     int frames = argc > 2 ? atoi(argv[2]) : 30 * 120;
 
