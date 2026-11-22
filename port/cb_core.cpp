@@ -93,7 +93,7 @@ void Config::load()
     smartypi.ouputs = 0;
     smartypi.cabinet = CABINET_UPRIGHT;
 
-    controls.gear = controls_settings_t::GEAR_BUTTON;   // C toggles low/high
+    controls.gear = controls_settings_t::GEAR_AUTO;     // V23: automatic (BUTTON left the car in LOW: no checkpoint in time)
     controls.steer_speed = 3;
     controls.pedal_speed = 4;
     controls.analog = 0;                // digital pad

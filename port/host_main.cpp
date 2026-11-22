@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "cb_core.hpp"
+#include "engine/osprites.hpp"
+#include "engine/oinitengine.hpp"
+#include "engine/oroad.hpp"
 #include "../port/32x/pwm_sound.hpp"
 #include "roms.hpp"
 #include "engine/audio/osoundint.hpp"
@@ -141,6 +144,18 @@ int main(int argc, char** argv)
             if (i % 30 == 0) { printf("  sound: peak %d (the PWM's clip 357)\n", peak_s); peak_s = 0; }
         }
 
+        if (getenv("CB_CHECKPOINT"))                  // the checkpoint sign (function 6) and the marker
+        {
+            static int lastMark = 0, lastSign = -1;
+            int sign = -1;
+            for (int k = 0; k < osprites.no_sprites; k++)
+                if (osprites.jump_table[k].function_holder == 6 && (osprites.jump_table[k].control & OSprites::ENABLE))
+                    sign = (int)(osprites.jump_table[k].z >> 16);
+            if ((sign >= 0) != (lastSign >= 0) || oinitengine.checkpoint_marker != lastMark || (sign >= 0 && i % 10 == 0))
+                printf("  cp: frame %d sign z %d marker %d time %02x stage %d road_pos %u\n", i, sign,
+                       oinitengine.checkpoint_marker, ostats.time_counter, ostats.cur_stage, (unsigned)(oroad.road_pos >> 16));
+            lastMark = oinitengine.checkpoint_marker; lastSign = sign;
+        }
         if (outrun.game_state != last_state || i % 30 == 0)
         {
             printf("frame %5d  state %2d  speed %4u  road_pos %6u  score %08x  time %02x  stage %d  sound %02x\n",

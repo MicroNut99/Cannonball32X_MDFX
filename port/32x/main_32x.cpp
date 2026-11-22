@@ -1146,7 +1146,7 @@ static void svPack(uint16_t* p)
                       (gTtLaps & 15) << 8 | (gTtTraffic & 15) << 12);
     *p++ = (uint16_t)((gContTraffic & 15) | (gTtStage & 15) << 4 | (config.controls.gear & 3) << 8 |
                       (cb_pad_layout & 3) << 10 | (config.sound.advertise ? 0x1000 : 0) | 0x2000 |
-                      (config.sound.preview ? 0x4000 : 0));
+                      (config.sound.preview ? 0x4000 : 0) | 0x8000);
     for (int i = 0; i < 15; i++) *p++ = gTtBest[i];
     *p++ = (uint16_t)config.sound.music_timer;          /* (V21) the music select's and the name entry's seconds, BCD */
     *p++ = (uint16_t)config.engine.hiscore_timer;
@@ -1169,7 +1169,7 @@ static void svUnpack(const uint16_t* p, int len = SV_PAY)
     config.engine.freeze_timer = (o & 0x10) != 0;
     outrun.freeze_timer = config.engine.freeze_timer;
     config.engine.disable_traffic = (o & 0x20) != 0;
-    config.controls.gear = (o & 0x40) ? config.controls.GEAR_AUTO : config.controls.GEAR_BUTTON;
+    config.controls.gear = config.controls.GEAR_AUTO;      /* V23: older records give AUTO; a V23 record restores its choice below */
     gShowStatus = (o >> 7) & 3; if (gShowStatus > 2) gShowStatus = 0;
 #ifdef SV_ATTRACT
     if (p[1] == 0 || (p[1] >= 2 && p[1] <= 6)) SV_ATTRACT = (int16_t)p[1];
@@ -1190,6 +1190,7 @@ static void svUnpack(const uint16_t* p, int len = SV_PAY)
     if (x[2] & 0x2000)                      /* (V19's: the gear's four modes, the buttons, the attract sound) */
     {
         config.controls.gear = (x[2] >> 8) & 3;
+        if (!(x[2] & 0x8000)) config.controls.gear = config.controls.GEAR_AUTO;   /* V23: older saves held BUTTON (low gear) */
         v = (x[2] >> 10) & 3; cb_pad_layout = v <= 2 ? v : 0;
         config.sound.advertise = (x[2] & 0x1000) ? 1 : 0;
         config.sound.preview = (x[2] & 0x4000) ? 1 : 0;
@@ -1394,6 +1395,38 @@ void cb_menu_return()                       /* cb_core.cpp: the game asked for C
 #if CB_SAVE
     if (best) cb_save_scores();
 #endif
+}
+/* V23 (the owner: "nothing happens at the check point and then the time runs out"): a guard for the checkpoint.
+   The engine adds the time when the checkpoint sign has passed (OLevelObjs case 6) or the next stage's road begins
+   (OInitEngine, its checkpoint_marker); on the PC and in ares both happen together. If a new stage starts and the
+   time has not been added within 2 s, the marker is set here, so the engine adds it. Posted (USB poll): 4B7n the
+   stage n+1 began, 4B78 the time was added, 4B7F the guard had to set it. */
+#if CB_ORDBG
+#define CP_POST(c) ordbg_post(c)            /* (not COMM12: the Sub-CPU's text stays off) */
+#else
+#define CP_POST(c) ((void)0)
+#endif
+static void checkpointGuard()
+{
+    static int lastStage = -1, wait = 0;
+    if (outrun.game_state != GS_INGAME || outrun.cannonball_mode == Outrun::MODE_TTRIAL)
+    {
+        if (outrun.game_state < GS_START1 || outrun.game_state > GS_BONUS) lastStage = -1;
+        wait = 0;
+        return;
+    }
+    if (lastStage < 0) lastStage = ostats.cur_stage;
+    if (ostats.cur_stage > lastStage)
+    {
+        lastStage = ostats.cur_stage;
+        wait = 60;                          /* game ticks (30 a second) */
+        CP_POST((uint16_t)(0x4B70 | (lastStage & 7)));
+    }
+    if (wait)
+    {
+        if (ostats.extend_play_timer > 0) { wait = 0; CP_POST(0x4B78); }
+        else if (--wait == 0) { oinitengine.checkpoint_marker = -1; CP_POST(0x4B7F); }
+    }
 }
 static void modeBack()                      /* after each tick: a continuous game over, its attract mode is the arcade's */
 {
@@ -1852,6 +1885,7 @@ int main()
             cb_tick(pad);
 #if CB_MENU
             modeBack();
+            checkpointGuard();
 #endif
 #if CB_PWM
             pwm_sound_engine(osoundint.engine_data);    /* the engine's note and the traffic, as the H-interrupt sent them */
