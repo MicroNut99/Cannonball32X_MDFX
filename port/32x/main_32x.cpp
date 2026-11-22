@@ -153,7 +153,7 @@ volatile int32_t gFrameIndex = 0;
    options window's STATUS ROWS sets them, and they are kept with the settings. An old core turns them on (its
    warning is on the upper row). */
 static int gShowStatus = 0;
-static int32_t gProfShow[8];
+static int32_t gProfShow[8], gProfShow2[8];
 int  cb_pad_layout = 0;                     /* V19: cb_core.cpp's Input::set_pad: 0 B gas A brake C gear, 1 A gas B brake,
                                                2 C gas B brake A gear (X low, Y high for SEPARATE gears: always) */
 static int  gTtStage = 0;                   /* (V18, the options window's) TIME TRIAL / LEVEL's stage, 0-14 */
@@ -659,7 +659,7 @@ static bool fxInit()                        /* the key; is the core there? then 
     const uint16_t can = fx_rd2(2);
     gFxRle = (can & 8) != 0;                /* (status bit 3: the core draws run-length pictures) */
     gFxSum = (can & 0x40) != 0;             /* (bit 6: SUM) */
-    gFxKit = (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;
+    gFxKit = (can & 0x80) ? 14 : (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;   /* bit 7: kit 14, the picture read ahead */
     orfx_bind(fx_put, fx_putn, fx_state);
     if (!gFxSum)                            /* V14: the status says no SUM - ask for one all the same (an older
                                                core takes the word as nothing). A core that makes the sum is
@@ -668,7 +668,7 @@ static bool fxInit()                        /* the key; is the core there? then 
         uint32_t x;
         const int r = fx_sum(0, &x);
         if (r < 0) return false;
-        if (r == 1) { gFxSum = true; gFxRle = true; gFxKit = 13; }
+        if (r == 1) { gFxSum = true; gFxRle = true; if (gFxKit < 13) gFxKit = 13; }
     }
     if (gFxSum && !fx_gfx_check()) return false;
     orfx_mark_all();                        /* the first frame sends every memory */
@@ -2029,7 +2029,7 @@ int main()
                     p = putStr(p, " P"); p = putDec(p, fxPipe, 1);
                     p = putStr(p, kind ? " RL" : " PL"); p = putDec(p, fxCopyWords, 5);
                     /* V11: the core's sums (K: all right so far; !: one was not); V13: - = a core without them */
-                    p = putStr(p, !gFxSum ? " -" : trapped ? " !" : " K");
+                    p = putStr(p, !gFxSum ? " -" : trapped ? " !" : gFxKit >= 14 ? " F" : " K");   /* F: kit 14 */
                     *p = 0;
                     b = gOvlText[1];
                     const bool oldCore = gFxKit < FX_KIT;
@@ -2061,6 +2061,9 @@ int main()
                         {
                             static const char nm[7] = { 'S', 'O', 'T', 'F', 'C', 'R', 'V' };
                             p = b;
+                            if (gFrameIndex & 256)      /* the road's eight parts */
+                                for (int i = 0; i < 8; i++) { *p++ = (char)('a' + i); p = putDec(p, gProfShow2[i], 3); *p++ = ' '; }
+                            else
                             for (int i = 0; i < 7; i++) { *p++ = nm[i]; p = putDec(p, gProfShow[i], 3); *p++ = ' '; }
                             *p = 0;
                         }
@@ -2161,6 +2164,7 @@ int main()
                 secFrame += vsync;
                 fps = pictures; pictures = 0;
                 for (int i = 0; i < 8; i++) { gProfShow[i] = tenthsMs(cb_prof[i] / (tickN ? tickN : 1)); cb_prof[i] = 0; }
+                for (int i = 0; i < 8; i++) { gProfShow2[i] = tenthsMs(cb_prof2[i] / (tickN ? tickN : 1)); cb_prof2[i] = 0; }
                 tickShow = tenthsMs(tickSum / (tickN ? tickN : 1));
                 drawShow = tenthsMs(drawSum / dn);
                 fxSendShow = tenthsMs(fxSendSum / dn); fxWaitShow = tenthsMs(fxWaitSum / dn);

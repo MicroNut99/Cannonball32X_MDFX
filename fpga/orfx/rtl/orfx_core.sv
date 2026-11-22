@@ -160,6 +160,7 @@ module orfx_core (
     // by an address that changes at its clock edge).
     // The game checks what it gets all the same (V9): the picture's sum (the output unit), status words read twice.
     reg        shown;                                           // the picture buffer the console reads
+    reg        show_p, show_pd;                                 // a SHOW was taken (a clock); the clock after
     reg [15:0] status, frames, time20, slots_last, ovf_last;
     wire       s_cmd  = a2[21:18] == 4'hE;                      // 0x380000-0x3BFFFF (not window 6: FINDINGS)
     wire       s_hi   = a2[21:17] == 5'h1E;                     // 0x3C0000-0x3DFFFF
@@ -270,27 +271,50 @@ module orfx_core (
     wire       pr_now = pic_go | pr_pend;
     wire [16:0] pr_na = pic_go ? {shown, a2[16:1]} : pr_a;
     wire       sr_idle = !sc_busy & !sr_req & !sc_pend;
+    always @(posedge clk) show_pd <= show_p;
+    // Kit 14: the next picture word is read ahead. The console's V24/V25 runs (22 Nov) had about one picture word
+    // in 10,000 wrong at the slave, sound or no sound: a word was in q 140-200 ns after its address, and that is
+    // not always in time. The slave copies in order, so after a console word the channel reads the word after it
+    // (before the core's own reads) into pf_q; when that address comes, q takes pf_q the clock the address has
+    // been the same 2 clocks - 80 ns sooner, no SRAM read in between - and the word after that is read ahead.
+    // Any other address: the read as before. A new SHOW (another buffer, or the same one drawn again) drops pf_q.
+    // One word that is not the one read ahead (the bus passing through another picture address, the other SH2's
+    // turn) leaves pf_q as it is (pf_keep); the second such word in a row moves the read-ahead to follow it.
+    reg        pf_vld, pf_pend, sc_pf, pf_miss, pf_keep, pf_drop;
+    reg [16:0] pf_a, cr_a;
+    reg [15:0] pf_q;
+    wire       pf_hit = pf_vld & pr_na == pf_a;
     always @(posedge clk) begin
         sr_vld <= 1'b0;
         wq_wr_d1 <= wq_wr; wq_wr_d2 <= wq_wr_d1; wq_rd_prev <= wq_rd;
         if (rst) begin
             wq_wr <= 6'd0; wq_rd <= 6'd0; sc_busy <= 1'b0; sc_pend <= 1'b0; pr_pend <= 1'b0; sc_con <= 1'b0;
             s_oe <= 1'b0; s_we_lo <= 1'b0; s_we_hi <= 1'b0; q <= 16'h0000;
+            pf_vld <= 1'b0; pf_pend <= 1'b0; sc_pf <= 1'b0; pf_miss <= 1'b0; pf_keep <= 1'b0; pf_drop <= 1'b0;
         end else begin
             if (wq_push) wq_wr <= wq_wr + 6'd1;
             if (sr_req) sc_pend <= 1'b1;
             if (pic_go) begin pr_pend <= 1'b1; pr_a <= {shown, a2[16:1]}; end
             if (!sc_busy) begin
-                if (pr_now) begin                               // the console's word first
-                    pr_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b1; sc_cnt <= 3'd0;
-                    s_addr <= {5'd0, pr_na, 1'b0}; s_oe <= 1'b1;
+                if (pr_now & pf_hit) begin                      // the console's word: read ahead already
+                    pr_pend <= 1'b0; q <= pf_q; pf_miss <= 1'b0;
+                    pf_vld <= 1'b0; pf_pend <= 1'b1; pf_a <= pr_na + 17'd1;
+                end else if (pr_now) begin                      // the console's word first
+                    pr_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b1; sc_pf <= 1'b0; sc_cnt <= 3'd0;
+                    s_addr <= {5'd0, pr_na, 1'b0}; s_oe <= 1'b1; cr_a <= pr_na;
+                    pf_miss <= pf_vld & !pf_miss; pf_keep <= pf_vld & !pf_miss;   // (see pf_keep)
+                    if (!(pf_vld & !pf_miss)) begin pf_vld <= 1'b0; pf_pend <= 1'b0; end
+                end else if (pf_pend) begin                     // then the word after it, ahead
+                    pf_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b0; sc_pf <= 1'b1; sc_cnt <= 3'd0;
+                    s_addr <= {5'd0, pf_a, 1'b0}; s_oe <= 1'b1;
                 end else if (sc_pend | sr_req) begin            // then a read of the core's
-                    sc_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b0; sc_cnt <= 3'd0;
+                    sc_pend <= 1'b0; sc_busy <= 1'b1; sc_wr <= 1'b0; sc_con <= 1'b0; sc_pf <= 1'b0; sc_cnt <= 3'd0;
                     s_addr <= {4'd0, sr_a, 1'b0}; s_oe <= 1'b1;
                 end else if (wq_take_ok) begin
                     sc_busy <= 1'b1; sc_wr <= 1'b1; sc_con <= 1'b0; sc_cnt <= 3'd0;
                     s_addr <= {4'd0, wq_q[33:16], 1'b0}; s_di <= wq_q[15:0];
                     wq_rd <= wq_rd + 6'd1;
+                    if (wq_q[33:16] == {1'b0, pf_a}) begin pf_vld <= 1'b0; pf_pend <= 1'b0; end   // (the word read ahead is written anew)
                 end
             end else begin
                 sc_cnt <= sc_cnt + 3'd1;
@@ -298,17 +322,31 @@ module orfx_core (
                     s_we_lo <= sc_cnt == 3'd0 | sc_cnt == 3'd1;
                     s_we_hi <= sc_cnt == 3'd0 | sc_cnt == 3'd1;
                     if (sc_cnt == 3'd2) sc_busy <= 1'b0;        // (WE is off from this clock; the address moves at the next)
+                end else if (pr_now & pf_hit) begin             // (a core read under way goes on: the word is here)
+                    pr_pend <= 1'b0; q <= pf_q; pf_miss <= 1'b0;
+                    if (sc_con) begin sc_busy <= 1'b0; s_oe <= 1'b0; sc_con <= 1'b0; end   // (an older console word's read: given up, q is this word's)
+                    pf_vld <= 1'b0; pf_pend <= 1'b1; pf_a <= pr_na + 17'd1;
                 end else if (pr_now) begin                      // a read under way, and the console wants a word (or
-                    if (!sc_con) sc_pend <= 1'b1;               // another): that one instead; the core's is asked again
-                    pr_pend <= 1'b0; sc_con <= 1'b1; sc_cnt <= 3'd0;
-                    s_addr <= {5'd0, pr_na, 1'b0};
+                    if (!sc_con & !sc_pf) sc_pend <= 1'b1;      // another): that one instead; the core's is asked again
+                    pr_pend <= 1'b0; sc_con <= 1'b1; sc_pf <= 1'b0; sc_cnt <= 3'd0;
+                    s_addr <= {5'd0, pr_na, 1'b0}; cr_a <= pr_na;
+                    if (sc_pf) begin pf_keep <= 1'b0; pf_miss <= 1'b0; pf_vld <= 1'b0; pf_pend <= 1'b0; end   // (the word ahead was not read yet)
+                    else begin
+                        pf_miss <= pf_vld & !pf_miss; pf_keep <= pf_vld & !pf_miss;
+                        if (!(pf_vld & !pf_miss)) begin pf_vld <= 1'b0; pf_pend <= 1'b0; end
+                    end
                 end else if (sc_cnt == 3'd2) begin
                     s_oe <= 1'b0; sc_busy <= 1'b0;
-                    if (sc_con) q <= sram_do;
+                    if (sc_con) begin
+                        q <= sram_do;
+                        if (!pf_keep) begin pf_a <= cr_a + 17'd1; pf_pend <= 1'b1; pf_vld <= 1'b0; end
+                    end
+                    else if (sc_pf) begin pf_q <= sram_do; pf_vld <= !pf_drop; pf_drop <= 1'b0; sc_pf <= 1'b0; end
                     else begin sr_q <= sram_do; sr_vld <= 1'b1; end
                 end
             end
             if (ans_live) q <= q_s;                             // (the rest of the area: the multiplexer, every clock)
+            if (show_pd) begin pf_vld <= 1'b0; pf_pend <= 1'b0; pf_miss <= 1'b0; pf_drop <= sc_busy & sc_pf; end    // a SHOW: what was read ahead is the old picture's
         end
     end
 
@@ -372,7 +410,7 @@ module orfx_core (
     reg [10:0] n_sum;
     reg [15:0] e_w;
     reg        e_sync, e_gap, go_ok;
-    reg        unit_bad, gap_seen, poison, fresh, chk_sok, show_p;
+    reg        unit_bad, gap_seen, poison, fresh, chk_sok;
     reg  [1:0] chk_ph;                                          // CHECK: 2 its sum next, 1 its count next
     reg [15:0] e_sum, e_cnt, n_chk;
     reg  [8:0] p_n;                                             // writes waiting
@@ -849,7 +887,7 @@ module orfx_core (
     end
 
     assign st_busy = rendering | summing | sum_req | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 1'b0, 1'b1, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum); bit 6: kit 13 (SUM)
+    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 1'b1, 1'b1, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum); bit 6: kit 13 (SUM); bit 7: kit 14 (the picture read ahead)
     assign st_frames = frames;
     assign st_time = time20;
 

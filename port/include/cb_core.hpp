@@ -32,3 +32,6 @@ extern const uint16_t* cb_road_runs;    // PACK_ROADRUNS in the pack
 extern uint32_t cb_prof[8];
 extern uint32_t (*cb_prof_now)();
 #define CB_PROF(i, code) do { const uint32_t t_ = cb_prof_now ? cb_prof_now() : 0; code; if (cb_prof_now) cb_prof[i] += cb_prof_now() - t_; } while (0)
+// the road's parts: 0 x (curves, offsets), 1 y set-up, 2 y, 3 horizon, 4 road data, 5 blit, 6 h-scroll out, 7 colours
+extern uint32_t cb_prof2[8];
+#define CB_PROF2(i, code) do { const uint32_t t_ = cb_prof_now ? cb_prof_now() : 0; code; if (cb_prof_now) cb_prof2[i] += cb_prof_now() - t_; } while (0)

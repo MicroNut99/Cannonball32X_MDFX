@@ -1,3 +1,4 @@
+#include "cb_core.hpp"
 /***************************************************************************
     Road Rendering & Control
 
@@ -193,15 +194,15 @@ void ORoad::set_view_mode(uint8_t mode, bool snap)
 void ORoad::do_road()
 {
     rotate_values();
-    setup_road_x();
-    setup_road_y();
-    set_road_y();
-    set_horizon_y();
-    do_road_data();
-    blit_roads();
-    output_hscroll(&road0_h[0], HW_HSCROLL_TABLE0);
-    output_hscroll(&road1_h[0], HW_HSCROLL_TABLE1);
-    copy_bg_color();
+    CB_PROF2(0, setup_road_x());
+    CB_PROF2(1, setup_road_y());
+    CB_PROF2(2, set_road_y());
+    CB_PROF2(3, set_horizon_y());
+    CB_PROF2(4, do_road_data());
+    CB_PROF2(5, blit_roads());
+    CB_PROF2(6, output_hscroll(&road0_h[0], HW_HSCROLL_TABLE0);
+                output_hscroll(&road1_h[0], HW_HSCROLL_TABLE1));
+    CB_PROF2(7, copy_bg_color());
 
     hwroad.read_road_control(); // swap halves of road ram
 }

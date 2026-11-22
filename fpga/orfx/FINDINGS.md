@@ -728,3 +728,32 @@ The disc without the slave's sound, rows on, 386 s, a frame a second: E +40-60 a
 (FPS 14-28), the arches at 30-35,000 words FPS 4-13 with W.COPY 17-37 ms, light scenes 28-30 with E +0-2; `/9`
 throughout. The same figures as V24 with the sound. So the sound interrupt is not what makes the slave's reads go
 wrong; what is left: both SH2s on the cart at once, or the console's bus. Pictures: nothing stray, nothing missing.
+
+## V25 on the console (22 Nov, videos 1177-1182) and kit 14: the picture read ahead
+
+V25 (the repair in place): pictures not shown `/1` where V24 stood at its cap - but FPS 16-22 in the race as
+before, W.COPY 6-10 ms (V24: 3-6), E +30-40 a second at 20 FPS: nearly every first copy has a wrong word, and
+the second read costs what the whole copy did. The repair stops the drops; it cannot make the copy cheap. The
+reads themselves have to come right.
+
+**What is taken from it (not measured: the console's bus cannot be probed).** Kit 12 put the picture's answer in
+a register 140-200 ns after the address (2 clocks steady, 3 of SRAM read), for a read the 32X manual gives 348 ns.
+About a word in 10,000 is wrong at the slave all the same, with the sound and without (V22N), on every picture
+size: the answer is not always there when the slave takes it. Kit 10's direct path (20-30 ns) had only the
+bus-turn words wrong (run 11).
+
+**Kit 14 (status bit 7; the lower status row ends in `F`):** after a console word the SRAM channel reads the
+next picture word (before the core's own reads) into `pf_q`; when that address has been the same 2 clocks, `q`
+takes `pf_q` at once - the answer 80 ns after the address for a copy in order, no SRAM read in between. Another
+address: the read as before (140-200 ns); one such word leaves `pf_q` (the other SH2's turn on the bus), the
+second in a row moves the read-ahead after it. A SHOW drops `pf_q`, and so does a write of the word it holds.
+The hold rule is kept: no answer changes sooner than 80 ns after its address.
+
+Verilator: the pictures equal to the model's through the console's reads; a copy in order with nothing between
+(`NOCON=1 EARLY=0`): 87.4 % of the words there at 80 ns, 12.5 % at 120 (the first of each 8 after /OE went up),
+none later. (Two hours went on a bench binary that was not the new RTL: `make ... | tail -0` kills make.)
+
+Also measured (ares, console timing, the race): a tick's 18 ms = road 6.1-6.8, sprite copy 3.8, level objects
+3.2-3.7, traffic 1.1, Ferrari 0.5; the road's = x (curves, offsets) 1.4-2.3, h-scroll out 1.2, colours 0.7,
+y set-up 0.5, road data 0.5, blit 0.4. The road object's code in SDRAM instead of the cart: 0.6 ms less.
+V26: these on the status rows (Z twice; alternating with PAD/TOP/OVL).

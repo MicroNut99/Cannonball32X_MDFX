@@ -38,7 +38,7 @@ static uint64_t clocks;
 static std::vector<uint16_t> sram(1 << 18), psram(1 << 22);
 static uint32_t ps_addr_last = 0xffffffff, ps_steady = 0;
 static int SAMPLE = 15, CYC = 17, EARLY = 2;
-static unsigned hold_viol = 0, late_max = 0, pic_reads = 0;
+static unsigned hold_viol = 0, late_max = 0, pic_reads = 0, late_hist[20];
 static uint32_t rng = 1;
 static uint32_t rnd() { rng = rng * 1103515245u + 12345u; return rng >> 8; }
 
@@ -114,7 +114,7 @@ static uint16_t con_read(uint32_t a, bool hold)
         if (at_end != before && !live) { if (hold_viol++ < 5) printf("TRAP HOLD: the answer changed %d ns after the address moved on (read of %06x: %04x, then %04x; clock %llu)\n", EARLY * 20, a, before, at_end, (unsigned long long)clocks); }
         if (SAMPLE >= CYC - EARLY) v = at_end;
     }
-    if (pic) { pic_reads++; if (settled > late_max) late_max = settled; }
+    if (pic) { pic_reads++; if (settled > late_max) late_max = settled; late_hist[settled < 19 ? settled : 19]++; }
     if (!hold) { top->ce_lo_n = 1; top->oe_n = 1; oe_low = false; tick(); tick(); }
     return v;
 }
@@ -337,7 +337,8 @@ int main(int argc, char** argv)
             orfx_sync(&m); orfx_word(&m, (uint16_t)(ORFX_OP_SHOW | buf)); shown = buf;
             for (int i = 0; i < nbytes; i += 2) {
                 uint16_t w = con_read(ORFX_PIC_BASE + i, (i & 15) != 14);
-                if ((w >> 8) != m.pic[buf][i] || (w & 0xff) != m.pic[buf][i + 1]) cdiffs++;
+                if ((w >> 8) != m.pic[buf][i] || (w & 0xff) != m.pic[buf][i + 1]) { cdiffs++;
+                    if (getenv("DBG") && cdiffs < 12) printf("  word %d: got %04x want %02x%02x (before %02x%02x after %02x%02x) pf_a %x pf_vld %d\n", i / 2, w, m.pic[buf][i], m.pic[buf][i+1], i ? m.pic[buf][i-2] : 0, i ? m.pic[buf][i-1] : 0, m.pic[buf][i+2], m.pic[buf][i+3], top->rootp->orfx_core__DOT__pf_a, top->rootp->orfx_core__DOT__pf_vld); }
             }
             con_idle(2);
         }
@@ -406,6 +407,9 @@ int main(int argc, char** argv)
     printf("sums asked (SUM): %d, %d not the model's, %d of the turned-over bits not shown, %d units sent again; "
            "a page of tile RAM %.2f ms at most, the graphics %.1f ms\n", sums, sum_bad, sum_missed, sum_retries,
            sum_worst[0] / 50000.0, sum_worst[1] / 50000.0);
+    printf("  when the picture's answer was there (kit 14: the next word read ahead):");
+    for (int i = 0; i < 20; i++) if (late_hist[i]) printf(" %d ns %.1f%%", i * 20, 100.0 * late_hist[i] / pic_reads);
+    printf("\n");
     const bool late = late_max > 13;            /* 260 ns: the console takes it at about 320 */
     if (late) printf("TRAP LATE: a picture word took more than 260 ns\n");
     const bool fail = bad || sram_viol || hold_viol || late || sum_bad || sum_missed;
