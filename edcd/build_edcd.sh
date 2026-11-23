@@ -105,7 +105,7 @@ echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"
 # V29: the program comes with the launcher too (the BootCamp's PACKED-1, ledger section 35): PROGBANK=<8-15>, 0 = from
 # the disc as before
 PROGBANK="${PROGBANK:-8}"
-( cd "$T" && if [ "${SDSAVE:-1}" = 1 ]; then export SDSAVE=1 EDCD_SAVE=1; fi; if [ "$PROGBANK" != 0 ]; then export PACKED=1 EDCD_PACKED=1 EDCD_W0=$PROGBANK; fi; GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
+( cd "$T" && if [ "${SDSAVE:-1}" = 1 ]; then export SDSAVE=1 EDCD_SAVE=1; fi; if [ "$PROGBANK" != 0 ]; then export PACKED=1 EDCD_PACKED=1 EDCD_W0=$PROGBANK; fi; export M1WORDS=1; GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
   || { tail -30 "$HERE/build/edcd/bootcamp_build.log"; echo "*** the BootCamp build stopped"; exit 1; }
 mkdir -p "$HERE/disc"
 cp "$T/disc/$NAME.cue" "$T/disc/$NAME.bin" "$HERE/disc/"

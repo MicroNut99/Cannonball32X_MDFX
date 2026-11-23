@@ -1099,6 +1099,41 @@ void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.c
     }
 #endif
 }
+#if CB_EDCD
+/* V30: MD+ - the EverDrive plays the music itself, from <launcher>.cue and its tracks beside the launcher on the SD
+   card (krikzz's mdp.sv, in the core since the first build: MDP_ON). Its registers are cart words the 68000 writes:
+   0x3F7FA = 0xCD54 opens them, 0x3F7FE takes a command (0x11tt track tt once, 0x12tt repeating, 0x1300 stop), and
+   0x3F7F6 / 0x3F7F8 then read "RATE". The SH2s cannot write the cart; the stack's command 61 has the 68000 copy the
+   Sub-CPU's 4 KB buffer to cart 0x3F0000 + piece * 4 KB (RV = 1, in words: M1WORDS=1) - piece 7 ends in those two
+   words, in that order. The rest of the piece lands in bank 7's RAM under the FPGA's windows, which nothing reads.
+   Not run on a console when this was written: whether the EverDrive turns MD+ on for a .32X, whether its sound
+   comes through the 32X, and whether a write made with RV = 1 reaches the registers. */
+#define CD_CMD_CART_PIECE     61
+#define CD_CMD_BUF_PUT        58            /* COMM2 = word, COMM8 = its value (the Sub-CPU's 4 KB buffer) */
+static int8_t gMdp = -1;                    /* 1: MD+ answered "RATE" */
+static bool mdpCmd(uint16_t c)
+{
+    MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
+    MARS_SYS_COMM2 = 0xFFE / 2; MARS_SYS_COMM8 = c;      cdCmd(CD_CMD_BUF_PUT);
+    MARS_SYS_COMM2 = 7;
+    CD_COMM12_16 = 0;
+    if (!parkSlave()) return false;
+    cdCmdRV(CD_CMD_CART_PIECE);
+    MARS_SYS_COMM4 = 0;
+    return MARS_SYS_COMM0 == 0;
+}
+static bool mdpProbe()
+{
+    gMdp = 0;
+    if (!mdpCmd(0x1300)) return false;
+    volatile uint16_t* id = (volatile uint16_t*)(0x22000000u + 0x3F7F6);
+    if (id[0] == 0x5241 && id[1] == 0x5445 && id[0] == 0x5241) gMdp = 1;
+    return gMdp == 1;
+}
+#else
+static const int8_t gMdp = 0;
+static bool mdpCmd(uint16_t) { return false; }
+#endif
 static void musicService()                  /* after each tick: one CD command at most */
 {
 #if !CB_MUSIC
@@ -1107,10 +1142,14 @@ static void musicService()                  /* after each tick: one CD command a
     int16_t r = gMusicReq;
     if (r < 0) return;
     gMusicReq = -1;
-    if (r == 0) { if (gMusicOn) { cdCmd(CD_CMD_STOP_AUDIO); gMusicOn = 0; } return; }
+    if (r == 0) { if (gMusicOn) { if (gMdp == 1) mdpCmd(0x1300); else cdCmd(CD_CMD_STOP_AUDIO); gMusicOn = 0; } return; }
     if (r == gMusicOn) return;              /* already playing (the select screen asks again) */
-    MARS_SYS_COMM2 = (uint16_t)r;           /* repeat */
-    cdCmd(CD_CMD_PLAY_TRACK);
+    if (gMdp == 1) mdpCmd((uint16_t)(0x1200 | r));          /* V30: MD+ - the same track numbers as the disc's */
+    else
+    {
+        MARS_SYS_COMM2 = (uint16_t)r;       /* repeat */
+        cdCmd(CD_CMD_PLAY_TRACK);
+    }
     gMusicOn = r;
 }
 #endif
@@ -1799,6 +1838,12 @@ int main()
     cdCmd(CD_CMD_LOAD_PCM);
     gSfxCount = MARS_SYS_COMM0 == 0 ? CD_COMM12_16 : 0;
     CD_STATE((uint16_t)(0x4B30 | (gSfxCount & 15)));        /* 4B3n: n effects loaded (4B30: none) */
+#endif
+#if CB_EDCD && CB_MUSIC
+    mdpProbe();                                             /* V30: MD+ */
+    CD_STATE(gMdp == 1 ? 0x4B41 : 0x4B40);                  /* 4B41: MD+ plays the music; 4B40: the CD does */
+    screenAll(gMdp == 1 ? "MD+: THE MUSIC FROM THE SD CARD" : "MD+: NOT THERE - THE MUSIC FROM THE CD", 0, C_BLUE);
+    for (volatile int n = 0; n < 3000000; n++) {}
 #endif
 
 #if CB_FX

@@ -766,3 +766,20 @@ only at 24-32,000-word pictures (the arches), **FPS 30** through the race, 25-27
 arches (one second at 14); LOGIC 17-20, SEND 6-9. The wrong words were the answer coming late; read ahead, it is
 there. In the arches the picture has blocks and sky-coloured gaps between the stones: Cannonball's own renderer
 draws the same on the PC (`CB_START_LEVEL=9 cb_host_ai`), so they are the game's, not the core's or the rows'.
+
+## V29-V30 (23 Nov): the cart without the disc - the program in the launcher, MD+ for the music
+
+V29: the BootCamp's PACKED-1 (ledger section 35): `GAME.32X` in the launcher's bank 8 (`PROGBANK=8`,
+`tools/or_sdpack.py`), nothing of the program read from the disc. ares, with the disc: the race as before.
+
+V30: MD+. krikzz's `mapper/lib_base/mdp.sv` is in the core as built (`topcfg.sv`: `MDP_ON`; `audio_out.sv`, the DAC
+pins): cart 0x3F7FA = 0xCD54 opens its registers, 0x3F7FE takes a command, 0x3F7F6/8 read "RATE"; `cfg.fea_mdp`
+(the EverDrive's OS sets it) turns it on. 0x3F0000-0x3FFFFF is neither orfx's (0x380000-0x3DFFFF) nor ordbg's
+(0x3E0000-0x3EFFFF). No stack change: the stack's command 61 copies the Sub-CPU's 4 KB buffer to cart
+0x3F0000 + piece x 4 KB with RV = 1; piece 7 ends in the two words (58 puts them: words 0x7FD and 0x7FF). The
+build has `M1WORDS=1` now (the copy in words: a register write is one word). The game: `mdpProbe()` at start
+(`MD+: THE MUSIC FROM THE SD CARD` / `MD+: NOT THERE - THE MUSIC FROM THE CD`, STATE 4B41 / 4B40); with MD+
+the music is 0x12tt (the disc's track numbers) and 0x1300, never a CD command.
+ares has no MD+: `NOT THERE`, the CD's music as before. **Not known, the console's to say:** whether the
+EverDrive's OS turns MD+ on for a `.32X` with `EDCD_OUTRUN.cue` beside it, whether the cart's sound comes through
+the 32X, whether the 68000's write with RV = 1 reaches the registers, and the SD-card save with `M1WORDS=1`.
