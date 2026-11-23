@@ -757,3 +757,12 @@ Also measured (ares, console timing, the race): a tick's 18 ms = road 6.1-6.8, s
 3.2-3.7, traffic 1.1, Ferrari 0.5; the road's = x (curves, offsets) 1.4-2.3, h-scroll out 1.2, colours 0.7,
 y set-up 0.5, road data 0.5, blit 0.4. The road object's code in SDRAM instead of the cart: 0.6 ms less.
 V26: these on the status rows (Z twice; alternating with PAD/TOP/OVL).
+
+## Kit 14 on the console (22 Nov 16:30, the owner's build `eb4b6b06`, V26, video PXL_20261123_003036770)
+
+Every slack positive (worst setup 2.834 ns, worst hold 0.156 ns). The lower row ends in `F`. 83 s, a frame a
+second: **`E 0/0` from the first second to the last** (V25: +30-40 a second), W.COPY 0.0 in the race and 1-5 ms
+only at 24-32,000-word pictures (the arches), **FPS 30** through the race, 25-27 for a second or two in the
+arches (one second at 14); LOGIC 17-20, SEND 6-9. The wrong words were the answer coming late; read ahead, it is
+there. In the arches the picture has blocks and sky-coloured gaps between the stones: Cannonball's own renderer
+draws the same on the PC (`CB_START_LEVEL=9 cb_host_ai`), so they are the game's, not the core's or the rows'.
