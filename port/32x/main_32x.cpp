@@ -1843,6 +1843,7 @@ int main()
                                                        starts, not after, bit 2 the slave reads the frame buffer
                                                        back after its copy (the status line's E becomes F) */
     int32_t fxCopyWords = 0;                        /* the words of the picture being copied */
+    int32_t fxPlainFor = 0, fxPlainWait = 45;       /* V27: plain pictures for this many frames (the arches) */
     uint32_t fxSendSum = 0, fxWaitSum = 0, fxCopySum = 0, fxWordsSum = 0;
     int32_t fxSendShow = 0, fxWaitShow = 0, fxCopyShow = 0, fxWordsShow = 0;
 #endif
@@ -2123,6 +2124,21 @@ int main()
             {
                 fx_show(fxDrawn);
                 fxCopyWords = (fx_rd2(2) & 8) ? *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * ORFX_LT_WORDS) : ORFX_RLE_MAX;
+                /* V27: the stone arches. Their run-length pictures are as long as plain ones and now and then longer
+                   than the room (35,840 words): such a picture is not shown - on the console (kit 14, V26) FPS 3-16
+                   for seconds, the "freeze". A run-length picture over 33,000 words (or one that did not fit): plain
+                   pictures for the next 45 frames (they always fit), then one run-length picture to see; still long:
+                   45 frames more each time, 180 at most. */
+                {
+                    const uint16_t fl = *(volatile uint16_t*)FX_CART(ORFX_PIC_LT + 2 * ORFX_LT_FLAGS);
+                    if (fl & ORFX_LTF_RLE)
+                    {
+                        if ((fl & ORFX_LTF_OVF) || fxCopyWords > 33000)
+                            { fxPlainFor = fxPlainWait; if (fxPlainWait < 180) fxPlainWait += 45; }
+                        else fxPlainWait = 45;
+                    }
+                    else fxCopyWords = ORFX_RLE_MAX;
+                }
                 *UNCACHED(&gFxVerify) = (fxPipe & 4) ? 1 : 0;   /* V24: pipe bit 2 only again (V17-V23: every copy,
                                                for the stray pixels - a hardware fault, fixed; a whole extra read) */
                 if (!(fxPipe & 2)) MARS_SYS_COMM4 = copyCmd;
@@ -2132,7 +2148,8 @@ int main()
             gFxWords = 0;
             /* a run-length picture unless the core cannot (kit 10 and before), pipe bit 0 says plain, or the debug
                panel (plain rows) is up */
-            int rle = gFxRle && !(fxPipe & 1);
+            int rle = gFxRle && !(fxPipe & 1) && fxPlainFor == 0;
+            if (fxPlainFor) fxPlainFor--;
 #if CB_ORDBG
             if (showPanel) rle = 0;
 #endif

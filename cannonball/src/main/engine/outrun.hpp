@@ -198,7 +198,7 @@ public:
 
     // CD32X (the options window's LEVEL SELECT / RESTART): the next GS_INIT_GAME starts at this stage
     // (a stage lookup offset: 8 x stage + left turns, 0 = Coconut Beach); cleared once it has started
-    uint8_t start_level = 0;
+    uint8_t start_level = CB_TEST_LEVEL;
 
     // Service Mode Toggle: Not implemented yet.
     bool service_mode;

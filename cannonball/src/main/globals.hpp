@@ -16,6 +16,9 @@
 const bool DEBUG_LEVEL = false;
 
 // Force AI to play the levels
+#ifndef CB_TEST_LEVEL
+#define CB_TEST_LEVEL 0       /* test builds: the race starts at this level (the options window's LEVEL) */
+#endif
 #ifndef CB_FORCE_AI
 #define CB_FORCE_AI false
 #endif
