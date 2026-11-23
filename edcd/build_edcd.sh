@@ -102,13 +102,20 @@ if [ "${SDSAVE:-1}" = 1 ]; then python3 "$BC/sdcard/subcpu/merge_sdsave.py" "$T"
 printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
 
 echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"
-( cd "$T" && if [ "${SDSAVE:-1}" = 1 ]; then export SDSAVE=1 EDCD_SAVE=1; fi; GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
+# V29: the program comes with the launcher too (the BootCamp's PACKED-1, ledger section 35): PROGBANK=<8-15>, 0 = from
+# the disc as before
+PROGBANK="${PROGBANK:-8}"
+( cd "$T" && if [ "${SDSAVE:-1}" = 1 ]; then export SDSAVE=1 EDCD_SAVE=1; fi; if [ "$PROGBANK" != 0 ]; then export PACKED=1 EDCD_PACKED=1 EDCD_W0=$PROGBANK; fi; GAME=outrun DISC_NAME="$NAME" EDCD=1 ROOTDIR="$ROOTDIR" bash build.sh > "$HERE/build/edcd/bootcamp_build.log" 2>&1 ) \
   || { tail -30 "$HERE/build/edcd/bootcamp_build.log"; echo "*** the BootCamp build stopped"; exit 1; }
 mkdir -p "$HERE/disc"
 cp "$T/disc/$NAME.cue" "$T/disc/$NAME.bin" "$HERE/disc/"
 
 echo "==> 5. EDCD_$NAME.32X: packed with OUTRUN.PAK ($MB MB)"
-python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB"
+if [ "$PROGBANK" != 0 ] && [ "$MB" = 14 ]; then
+  python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB" "$T/stack/subcpu/cd/GAME.32X" "$PROGBANK"
+else
+  python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB"
+fi
 # the save's folder on the SD card is the launcher's file name: one name for every version, or each has its own save
 cp "$HERE/disc/EDCD_$NAME.32X" "$HERE/disc/EDCD_OUTRUN.32X"   # (one name on the SD card for every version)
 python3 "$BC/tools/check_boot.py" > /dev/null || { echo "*** the BootCamp's stack changed during the build"; exit 1; }

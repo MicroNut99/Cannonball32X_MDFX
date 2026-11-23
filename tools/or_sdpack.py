@@ -29,10 +29,13 @@ DBG_WIN = 0x380000                      # the cores' windows start here (fpga/or
 GFX_SPRITES, GFX_TILES, GFX_ROAD = 0x800000, 0x900000, 0x940000
 
 def main():
-    if len(sys.argv) not in (4, 5):
+    if len(sys.argv) not in (4, 5, 7):
         sys.exit(__doc__)
     launcher, pack, out = sys.argv[1:4]
-    mb = int(sys.argv[4]) if len(sys.argv) == 5 else 14
+    mb = int(sys.argv[4]) if len(sys.argv) >= 5 else 14
+    # V29 (the BootCamp's PACKED-1, ledger section 35): the game's program in the file too - the prepped GAME.32X
+    # at bank <bank> (window 0 after the launcher's hand-over; EDCD_W0=<bank>), "EDPK" at 0x1E0 and at the bank's end
+    game, bank = (sys.argv[5], int(sys.argv[6], 0)) if len(sys.argv) == 7 else (None, 0)
     if mb not in (4, 14): sys.exit('size: 4 or 14 (MB)')
     rom = bytearray(open(launcher, 'rb').read())
     if rom[0x100:0x108] != b'SEGA SSF': sys.exit(f'{launcher}: not an EDCD launcher (no SEGA SSF header)')
@@ -44,6 +47,18 @@ def main():
     crc = zlib.crc32(data) & 0xFFFFFFFF
     rom += bytes(size - len(rom))
     rom[MARK_AT:MARK_AT + 16] = b'ORPK' + struct.pack('>III', len(data), crc, crc ^ 0xFFFFFFFF)
+    if game:
+        g = open(game, 'rb').read()
+        if g[0x100:0x104] != b'SEGA' or g[0x3BC:0x3C0] != b'CDB2': sys.exit(f'{game}: not a prepped ROM (prep_rom.py --mode1)')
+        if not 8 <= bank <= 15: sys.exit('bank: 8-15 (free of the pack, the windows and the FPGA\'s graphics)')
+        if len(g) > MARK_AT: sys.exit(f'{game}: {len(g)} bytes, over one bank')
+        if rom[0x1E0:0x1E4] not in (b'    ', bytes(4), b'EDPK'): sys.exit('the launcher\'s 0x1E0 is in use')
+        rom[0x1E0:0x1E4] = b'EDPK'
+        o = bank * 0x80000
+        rom[o:o + len(g)] = g
+        rom[o + MARK_AT:o + MARK_AT + 16] = rom[MARK_AT:MARK_AT + 16]      # the pack's mark: where window 0 shows it
+        rom[o + 0x7FFF0:o + 0x7FFF8] = b'EDPK' + struct.pack('>I', len(g))
+        print(f'    0x{o:06X}  the game\'s program  {len(g)} bytes (bank {bank}: window 0 after the hand-over)')
     rom[PACK_AT:PACK_AT + len(data)] = data
     if mb == 14:                        # the FPGA renderer's copy (fpga/orfx): sections 4, 2 and 3 of the pack
         def sec(n):
