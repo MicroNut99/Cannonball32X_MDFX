@@ -175,14 +175,16 @@ void Input::set_pad(uint16_t pad)
     const uint16_t gas  = cb_pad_layout == 1 ? PAD_A : cb_pad_layout == 2 ? PAD_C : PAD_B;
     const uint16_t brk  = cb_pad_layout == 0 ? PAD_A : PAD_B;
     const uint16_t gear = cb_pad_layout == 2 ? PAD_A : PAD_C;
-    keys[ACCEL]     = (pad & gas) != 0;
-    keys[BRAKE]     = (pad & brk) != 0;
+    // V28: the initials (Best OutRunners after a race): A, B or C picks the letter, whatever BUTTONS says
+    const bool initials = outrun.game_state == GS_INIT_BEST2 || outrun.game_state == GS_BEST2;
+    keys[ACCEL]     = (pad & (initials ? (PAD_A | PAD_B | PAD_C) : gas)) != 0;
+    keys[BRAKE]     = !initials && (pad & brk) != 0;
     keys[GEAR1]     = (pad & (config.controls.gear == config.controls.GEAR_SEPARATE ? (PAD_X | gear) : gear)) != 0;
     keys[GEAR2]     = (pad & PAD_Y) != 0;
     keys[START]     = (pad & PAD_START) != 0;
     // CREDITS < COINS >: Z is the coin slot; C too outside a race (a 3-button pad)
     keys[COIN]      = !config.engine.freeplay && ((pad & PAD_Z) ||
-                      ((pad & PAD_C) && (outrun.game_state < GS_START1 || outrun.game_state > GS_BONUS)));
+                      ((pad & PAD_C) && !initials && (outrun.game_state < GS_START1 || outrun.game_state > GS_BONUS)));
     keys[VIEWPOINT] = (pad & PAD_MODE) != 0;
     keys[PAUSE]     = false;
     keys[STEP]      = false;
