@@ -23,6 +23,8 @@
 #include "render_cd32x.hpp"
 #include <string.h>
 #include "frontend/config.hpp"
+#include "video.hpp"
+#include "hwvideo/hwsprites.hpp"
 
 extern uint16_t cd32x_palette[];
 
@@ -71,6 +73,24 @@ static void render_and_check(int n, const char* dir)
     if (count > colours_max) colours_max = count;
     colours_sum += count; colours_n++;
 
+    if (dir && getenv("CB_SPRCHK"))             // the sprites alone as Cannonball's own hwsprites::render draws them
+    {                                           // (s<frame>.ppm: a colour per sprite pixel value; black: no sprite)
+        static uint16_t px[S16_WIDTH * S16_HEIGHT];
+        memset(px, 0, sizeof px);
+        video.pixels = px;
+        for (int pr = 1; pr <= 8; pr <<= 1) video.sprite_layer->render((uint8_t)pr);
+        char name[256];
+        snprintf(name, sizeof(name), "%s/s%05d.ppm", dir, n);
+        FILE* f = fopen(name, "wb");
+        fprintf(f, "P6 %d %d 255\n", S16_WIDTH, S16_HEIGHT);
+        for (int i = 0; i < S16_WIDTH * S16_HEIGHT; i++)
+        {
+            const uint16_t v = px[i];
+            const uint8_t rgb[3] = { (uint8_t)(v ? 64 + (v * 37 & 191) : 0), (uint8_t)(v ? 64 + (v * 91 & 191) : 0), (uint8_t)(v ? 64 + ((v >> 4) * 53 & 191) : 0) };
+            fwrite(rgb, 1, 3, f);
+        }
+        fclose(f);
+    }
     if (dir)
     {
         char name[256];
