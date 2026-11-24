@@ -1111,6 +1111,7 @@ void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.c
 #define CD_CMD_CART_PIECE     61
 #define CD_CMD_BUF_PUT        58            /* COMM2 = word, COMM8 = its value (the Sub-CPU's 4 KB buffer) */
 static int8_t gMdp = -1;                    /* 1: MD+ answered "RATE" */
+static uint16_t gMdpDiag[6];
 static bool mdpCmd(uint16_t c)
 {
     MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
@@ -1125,8 +1126,12 @@ static bool mdpCmd(uint16_t c)
 static bool mdpProbe()
 {
     gMdp = 0;
-    if (!mdpCmd(0x1300)) return false;
+    gMdpDiag[0] = mdpCmd(0x1300) ? 1 : 0;                   /* the command went through */
     volatile uint16_t* id = (volatile uint16_t*)(0x22000000u + 0x3F7F6);
+    gMdpDiag[1] = CD_COMM12_16;                             /* 61's answer: 1 = the piece read back as written */
+    gMdpDiag[2] = id[0]; gMdpDiag[3] = id[1];               /* 0x3F7F6, 0x3F7F8: "RA", "TE" with MD+ open */
+    gMdpDiag[4] = id[2]; gMdpDiag[5] = id[4];               /* 0x3F7FA, 0x3F7FE: the cart's RAM there (CD54, 1300
+                                                               if the 68000's words arrived and MD+ is not open) */
     if (id[0] == 0x5241 && id[1] == 0x5445 && id[0] == 0x5241) gMdp = 1;
     return gMdp == 1;
 }
@@ -1842,8 +1847,13 @@ int main()
 #if CB_EDCD && CB_MUSIC
     mdpProbe();                                             /* V30: MD+ */
     CD_STATE(gMdp == 1 ? 0x4B41 : 0x4B40);                  /* 4B41: MD+ plays the music; 4B40: the CD does */
-    screenAll(gMdp == 1 ? "MD+: THE MUSIC FROM THE SD CARD" : "MD+: NOT THERE - THE MUSIC FROM THE CD", 0, C_BLUE);
-    for (volatile int n = 0; n < 3000000; n++) {}
+    {
+        char d[40], *q = d;                                 /* V31: what the probe saw */
+        for (int i = 0; i < 6; i++) { q = putHex(q, gMdpDiag[i], i < 2 ? 1 : 4); *q++ = ' '; }
+        *q = 0;
+        screenAll(gMdp == 1 ? "MD+: THE MUSIC FROM THE SD CARD" : "MD+: NOT THERE - THE MUSIC FROM THE CD", d, C_BLUE);
+    }
+    for (volatile int n = 0; n < 12000000; n++) {}
 #endif
 
 #if CB_FX
