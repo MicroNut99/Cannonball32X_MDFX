@@ -99,6 +99,9 @@ python3 -c "from PIL import Image; Image.open('$SPLASH').convert('RGB').save('$G
 # V15: saves on the EverDrive's SD card - the BootCamp's sdcard/ kit: its two commands (74, 75) merged into this
 # copy of the stack (the BootCamp itself is not touched), built with SDSAVE=1; the launcher with EDCD_SAVE=1
 if [ "${SDSAVE:-1}" = 1 ]; then python3 "$BC/sdcard/subcpu/merge_sdsave.py" "$T" "$BC" > "$HERE/build/edcd/merge_sdsave.log" || { cat "$HERE/build/edcd/merge_sdsave.log"; echo "*** merge_sdsave.py stopped"; exit 1; }; fi
+# V33: MD+ - one command (103) and one listener route in this copy of the stack (tools/merge_mdp.py)
+python3 "$HERE/tools/merge_mdp.py" "$T" || exit 1
+export MDP=1 M1MDP=1
 printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
 
 echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"

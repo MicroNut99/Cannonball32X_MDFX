@@ -791,3 +791,11 @@ been asked for. What it takes: a 68000 write on the bus at 0x03F7FA / 0x03F7FE w
 that (MODE1-3 routes window-0 writes through window 1, another bus address), so a listener routine in the build's
 copy of the stack, behind a switch, with a ledger entry. Not known: whether such a write reaches the cart with the
 32X on (the kit's 25 Oct note: writes at the cart's first bytes did not land), and whether the OS turns MD+ on.
+
+**V33 (23 Nov): the MD+ words on the bus at their own address.** `tools/merge_mdp.py` (run by `edcd/build_edcd.sh` on
+the build's copy of the stack, `MDP=1 M1MDP=1`): Sub-CPU command 103 (COMM2 = the MD+ command; the 68000 copies
+CD54, 0000, command to cart 0x03F7FA; COMM12 = 0x4D50) and a listener route (`hw_md.s`: a copy at cart 0x03F7FA goes
+straight out with RV = 1, not through window 1). ares (`ARES_W0_LOG=1`, new): `W0 write 03f7fa = cd54`, `03f7fc =
+0000`, `03f7fe = 1300`; its model drops them (the 25 Oct console note), so `NOT THERE` there, the race and the CD's
+music as before. The start screen's line: command ok, 103's answer, 0x03F7F6, 0x03F7F8 ("5241 5445" = MD+ open),
+0x03F7FA, 0x03F7FE. The ledger entry for 103 is still to be written.

@@ -1108,34 +1108,28 @@ void cb_sound_command(uint8_t cmd)          /* the game's sound queue (cb_core.c
    words, in that order. The rest of the piece lands in bank 7's RAM under the FPGA's windows, which nothing reads.
    Not run on a console when this was written: whether the EverDrive turns MD+ on for a .32X, whether its sound
    comes through the 32X, and whether a write made with RV = 1 reaches the registers. */
-#define CD_CMD_CART_PIECE     61
+#define CD_CMD_MDP            103           /* COMM2 = the MD+ command -> COMM12 = 0x4D50 */
 #define CD_CMD_BUF_PUT        58            /* COMM2 = word, COMM8 = its value (the Sub-CPU's 4 KB buffer) */
 static int8_t gMdp = -1;                    /* 1: MD+ answered "RATE" */
 static uint16_t gMdpDiag[6];
 static bool mdpCmd(uint16_t c)
 {
-    /* NOT WORKING (23 Nov): MD+'s registers are cart 0x03F7FA / 0x03F7FE (mdp.sv compares addr[21:0] with 'h3F7FA:
-       five digits) - window 0, not 0x3F7xxx. V30-V32 wrote piece 7 of 0x3F0000 (ares, ed.ram: the words at
-       0x3F7FFA, then 0x3F77FA). The stack has no command that puts a 68000 write on the bus at a window-0 address
-       (MODE1-3 sends those through window 1): it needs a listener routine of its own. Until then this finds no
-       MD+ and the music is the CD's. */
-    MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
-    MARS_SYS_COMM2 = 0xFFE / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
-    MARS_SYS_COMM2 = 0x7FA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
-    MARS_SYS_COMM2 = 0x7FE / 2; MARS_SYS_COMM8 = c;      cdCmd(CD_CMD_BUF_PUT);
-    MARS_SYS_COMM2 = 7;
+    /* V33: the registers are cart 0x03F7FA / 0x03F7FE, in window 0 (mdp.sv: addr[21:0] == 'h3F7FA). V30-V32 wrote
+       0x3F7xxx through command 61 and never reached them. Command 103 (tools/merge_mdp.py, in the build's copy of
+       the stack): the 68000 writes CD54, 0000, <c> at 0x03F7FA with RV = 1. */
+    MARS_SYS_COMM2 = c;
     CD_COMM12_16 = 0;
     if (!parkSlave()) return false;
-    cdCmdRV(CD_CMD_CART_PIECE);
+    cdCmdRV(CD_CMD_MDP);
     MARS_SYS_COMM4 = 0;
-    return MARS_SYS_COMM0 == 0;
+    return MARS_SYS_COMM0 == 0 && CD_COMM12_16 == 0x4D50;
 }
 static bool mdpProbe()
 {
     gMdp = 0;
     gMdpDiag[0] = mdpCmd(0x1300) ? 1 : 0;                   /* the command went through */
-    volatile uint16_t* id = (volatile uint16_t*)(0x22000000u + 0x3F7F6);
-    gMdpDiag[1] = CD_COMM12_16;                             /* 61's answer: 1 = the piece read back as written */
+    volatile uint16_t* id = (volatile uint16_t*)(0x22000000u + 0x03F7F6);
+    gMdpDiag[1] = CD_COMM12_16;                             /* 103's answer: 4D50 */
     gMdpDiag[2] = id[0]; gMdpDiag[3] = id[1];               /* 0x3F7F6, 0x3F7F8: "RA", "TE" with MD+ open */
     gMdpDiag[4] = id[2]; gMdpDiag[5] = id[4];               /* 0x3F7FA, 0x3F7FE: the cart's RAM there (CD54, 1300
                                                                if the 68000's words arrived and MD+ is not open) */
@@ -1856,7 +1850,7 @@ int main()
     CD_STATE(gMdp == 1 ? 0x4B41 : 0x4B40);                  /* 4B41: MD+ plays the music; 4B40: the CD does */
     {
         char d[40], *q = d;                                 /* V31: what the probe saw */
-        for (int i = 0; i < 6; i++) { q = putHex(q, gMdpDiag[i], i < 2 ? 1 : 4); *q++ = ' '; }
+        for (int i = 0; i < 6; i++) { q = putHex(q, gMdpDiag[i], i < 1 ? 1 : 4); *q++ = ' '; }
         *q = 0;
         screenAll(gMdp == 1 ? "MD+: THE MUSIC FROM THE SD CARD" : "MD+: NOT THERE - THE MUSIC FROM THE CD", d, C_BLUE);
     }
