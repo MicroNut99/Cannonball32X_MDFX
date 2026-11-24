@@ -783,3 +783,11 @@ the music is 0x12tt (the disc's track numbers) and 0x1300, never a CD command.
 ares has no MD+: `NOT THERE`, the CD's music as before. **Not known, the console's to say:** whether the
 EverDrive's OS turns MD+ on for a `.32X` with `EDCD_OUTRUN.cue` beside it, whether the cart's sound comes through
 the 32X, whether the 68000's write with RV = 1 reaches the registers, and the SD-card save with `M1WORDS=1`.
+
+**23 Nov, later: V30-V32's MD+ never reached the registers - my misreading.** `mdp.sv` compares `addr[21:0]` with
+`'h3F7FA`: cart **0x03F7FA** (window 0), not 0x3F7xxx. V30/V31 wrote 0x3F7FFA, V32 0x3F77FA (ares, `ed.ram`). ares
+showed `1 1 0000 0000 0000 0000` before V31 went to the console, which showed the same: that run should not have
+been asked for. What it takes: a 68000 write on the bus at 0x03F7FA / 0x03F7FE with RV = 1 - no stack command does
+that (MODE1-3 routes window-0 writes through window 1, another bus address), so a listener routine in the build's
+copy of the stack, behind a switch, with a ledger entry. Not known: whether such a write reaches the cart with the
+32X on (the kit's 25 Oct note: writes at the cart's first bytes did not land), and whether the OS turns MD+ on.

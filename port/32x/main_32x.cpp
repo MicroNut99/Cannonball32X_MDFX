@@ -1114,9 +1114,11 @@ static int8_t gMdp = -1;                    /* 1: MD+ answered "RATE" */
 static uint16_t gMdpDiag[6];
 static bool mdpCmd(uint16_t c)
 {
-    /* V32: piece 7 is cart 0x3F7000-0x3F7FFF, so 0x3F7FA / 0x3F7FE are the piece's bytes 0x7FA / 0x7FE. V30-V31 put
-       them at 0xFFA / 0xFFE (cart 0x3F7FFA / 0x3F7FFE): the words never went to MD+'s registers. The console's V31
-       line "1 1 0000 0000 0000 0000" said so: the copy done and read back, and 0x3F7FA / 0x3F7FE still zero. */
+    /* NOT WORKING (23 Nov): MD+'s registers are cart 0x03F7FA / 0x03F7FE (mdp.sv compares addr[21:0] with 'h3F7FA:
+       five digits) - window 0, not 0x3F7xxx. V30-V32 wrote piece 7 of 0x3F0000 (ares, ed.ram: the words at
+       0x3F7FFA, then 0x3F77FA). The stack has no command that puts a 68000 write on the bus at a window-0 address
+       (MODE1-3 sends those through window 1): it needs a listener routine of its own. Until then this finds no
+       MD+ and the music is the CD's. */
     MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
     MARS_SYS_COMM2 = 0xFFE / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
     MARS_SYS_COMM2 = 0x7FA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
