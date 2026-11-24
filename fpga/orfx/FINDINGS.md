@@ -816,3 +816,11 @@ commands 48, 52, 38, 53, 56-59, 74, 75, 103). ares, a 32X and the EverDrive alon
 the launcher (bank 8 + 0x60000, `ORSP`), drawn by the game; the loading text screens are not drawn at all (a stop
 still shows its red text screen). V36: the MD+ command is **105** - 103 and 104 were TPSG's and CDFADE's in the
 ledger (sections 36, 38), which the build's pinned copy of the manuals did not have yet; ledger section 40.
+
+**V38 (24 Nov): MD+ first, the Sega CD only without it.** The owner: V36 with the Sega CD attached went to the disc and
+stopped black, though MD+ played the music. As Mega Man X CD32X (its docs/15, `crt0.s`): the launcher opens MD+ and
+reads "RATE" (RV = 1, from work RAM) before it looks for the Sega CD; with MD+ the Sega CD is never started (its start
+writes 0xA12000, which puts MD+ in its Mega-CD mode - Mega Man X's note) and the game runs on the 68000 program of
+`merge_nocd.py`; without MD+ the Sega CD and its disc as before. Command 105 waits (~1 ms) while 0x03F7FE reads
+non-zero, as Mega Man X's `mdp_send`. ares, three ways: Sega CD + disc + `.cue` (MD+, no Sub-CPU: the same frames as
+no Sega CD), Sega CD + disc without a `.cue` (the CD's start and audio), no Sega CD + `.cue` (MD+).
