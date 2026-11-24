@@ -117,7 +117,7 @@ cp "$T/disc/$NAME.cue" "$T/disc/$NAME.bin" "$HERE/disc/"
 
 echo "==> 5. EDCD_$NAME.32X: packed with OUTRUN.PAK ($MB MB)"
 if [ "$PROGBANK" != 0 ] && [ "$MB" = 14 ]; then
-  python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB" "$T/stack/subcpu/cd/GAME.32X" "$PROGBANK"
+  python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB" "$T/stack/subcpu/cd/GAME.32X" "$PROGBANK" "$T/stack/subcpu/cd/IMAGE.RAW"
 else
   python3 "$HERE/tools/or_sdpack.py" "$T/edboot/EDCD.32X" "$HERE/OUTRUN.PAK" "$HERE/disc/EDCD_$NAME.32X" "$MB"
 fi

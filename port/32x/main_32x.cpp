@@ -330,8 +330,43 @@ static int32_t tenthsMs(uint32_t ticks) { return (int32_t)((ticks * 178 + 50) / 
 static char* putMs(char* p, int32_t tenths) { p = putDec(p, tenths / 10, 3); *p++ = '.'; *p++ = (char)('0' + tenths % 10); return p; }
 
 // --------------------------------------------------------------------- loading
+/* V35: the OutRun picture instead of the blue text screens. The launcher carries the boot picture (IMAGE.RAW:
+   320 x 224 bytes, then 256 colours) in the program's bank at 0x060000, "ORSP" + its length at 0x05FFF0
+   (tools/or_sdpack.py). With it there, the loading screens draw nothing at all - no text under the picture - and
+   only a stop (halt, red) brings the text screen back. */
+#define SPLASH_MARK   0x2205FFF0u
+#define SPLASH_AT     0x22060000u
+static bool gSplash = false;
+static bool splashShow()
+{
+    const volatile uint32_t* m = (const volatile uint32_t*)SPLASH_MARK;
+    if (m[0] != 0x4F525350u || m[1] != (uint32_t)(FRAME_WIDTH * FRAME_HEIGHT + 512)) return false;
+    const volatile uint16_t* src = (const volatile uint16_t*)SPLASH_AT;
+    for (int i = 0; i < 2; i++)             /* both buffers */
+    {
+        pageWait();
+        volatile uint16_t* r = fbRow(0);
+        for (int n = 0; n < FRAME_WIDTH * FRAME_HEIGHT / 2; n++) r[n] = src[n];
+        pageFlip();
+    }
+    pageWait();
+    const volatile uint16_t* pal = src + FRAME_WIDTH * FRAME_HEIGHT / 2;
+    for (int i = 0; i < 256; i++)
+    {
+        while ((MARS_VDP_FBCTL & MARS_VDP_PEN) == 0) {}
+        (&MARS_CRAM)[i] = pal[i];
+    }
+    return true;
+}
+static void setPalette();
 static void screenAll(const char* line1, const char* line2, uint8_t bg)
 {
+    if (gSplash)
+    {
+        if (bg != C_RED) return;            /* the picture stays; nothing is drawn */
+        gSplash = false;                    /* a stop: the text screen and its colours */
+        setPalette();
+    }
     for (int i = 0; i < 2; i++)             /* both buffers */
     {
         pageWait();
@@ -372,7 +407,7 @@ static int32_t cdLoadToCart(uint16_t file)
 
         char buf[40], *p = putStr(buf, "LOADING OUTRUN.PAK ");
         p = putDec(p, (int32_t)((c + 1) * 100 / chunks), 3); p = putStr(p, "%"); *p = 0;
-        pageWait(); text(1, 3, buf, C_WHITE); pageFlip();
+        if (!gSplash) { pageWait(); text(1, 3, buf, C_WHITE); pageFlip(); }
     }
     return bad ? -2 : len;
 }
@@ -1776,9 +1811,12 @@ int main()
         volatile uint16_t* lineTable = &MARS_FRAMEBUFFER;
         for (int i = 0; i < 256; i++)
             lineTable[i] = (uint16_t)(0x100 + (i < FRAME_HEIGHT ? i : FRAME_HEIGHT - 1) * (FRAME_WIDTH / 2));
-        fill(0, FRAME_HEIGHT, C_BLUE);
+        fill(0, FRAME_HEIGHT, C_BLACK);
     }
     setPalette();
+    gSplash = splashShow();
+    if (!gSplash)
+        for (int page = 0; page < 2; page++) { pageWait(); fill(0, FRAME_HEIGHT, C_BLUE); pageFlip(); }
 
     SH2_WDT_VCR = (65 << 8) | (SH2_WDT_VCR & 0x00FF);       /* watchdog = timer, 178 us ticks */
     SH2_INT_IPRA = (SH2_INT_IPRA & 0xFF0F) | 0x0020;
@@ -1854,7 +1892,7 @@ int main()
         *q = 0;
         screenAll(gMdp == 1 ? "MD+: THE MUSIC FROM THE SD CARD" : "MD+: NOT THERE - THE MUSIC FROM THE CD", d, C_BLUE);
     }
-    for (volatile int n = 0; n < 12000000; n++) {}
+    if (!gSplash) for (volatile int n = 0; n < 12000000; n++) {}
 #endif
 
 #if CB_FX
@@ -1873,6 +1911,14 @@ int main()
     }
 #endif
     CD_STATE(0x4B10);                                       /* game loop running: Sub-CPU quiet */
+    if (gSplash)                                            /* the picture's last frame, then black for the game */
+    {
+        gSplash = false;
+        setPalette();
+        for (int page = 0; page < 2; page++) { pageWait(); fill(0, FRAME_HEIGHT, C_BLACK); pageFlip(); }
+        pageWait();
+    }
+    else
     screenAll(0, 0, C_BLUE);
 
     /* Game logic: 30 ticks a second (one per 2 vblanks), at most 2 ticks per picture, so
