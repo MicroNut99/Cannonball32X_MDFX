@@ -799,3 +799,15 @@ straight out with RV = 1, not through window 1). ares (`ARES_W0_LOG=1`, new): `W
 0000`, `03f7fe = 1300`; its model drops them (the 25 Oct console note), so `NOT THERE` there, the race and the CD's
 music as before. The start screen's line: command ok, 103's answer, 0x03F7F6, 0x03F7F8 ("5241 5445" = MD+ open),
 0x03F7FA, 0x03F7FE. The ledger entry for 103 is still to be written.
+
+**V33 on the console (23 Nov 16:30): MD+ answers.** With the Sega CD attached: `MD+: THE MUSIC FROM THE SD CARD`,
+`1 4D50 5241 5445 CD54 0000` - the 68000's write at cart 0x03F7FA with RV = 1 reaches the cart on a 32X, the
+EverDrive's OS has MD+ on for a .32X with its .cue beside it (the owner's names: `OutRun_MD+_MEDPro_v33.*`), and the
+game runs with the drive's lid open. Without the Sega CD: the launcher's blue screen.
+
+**V34: no Sega CD.** `tools/merge_nocd.py` (the copy's `edboot/edcd_md.s`): where the launcher found no Sega CD it
+now copies a 68000 program to work RAM that does the Sub-CPU's and the listener's part for this game (the start,
+commands 48, 52, 38, 53, 56-59, 74, 75, 103). ares, a 32X and the EverDrive alone (`--machine 32x --game <launcher>
+--ramcart-type everdrive`, the frontend changed to allow it without a disc): the start screens, the pad, the race at
+30 FPS, the MD+ words on the bus. With the disc as before. Missing without the Sega CD: its PCM chip's effects
+(signals, checkpoint chime, beeps, coin) and the boot picture. Not run: the save bank through the new program.

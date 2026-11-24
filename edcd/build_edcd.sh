@@ -102,6 +102,8 @@ if [ "${SDSAVE:-1}" = 1 ]; then python3 "$BC/sdcard/subcpu/merge_sdsave.py" "$T"
 # V33: MD+ - one command (103) and one listener route in this copy of the stack (tools/merge_mdp.py)
 python3 "$HERE/tools/merge_mdp.py" "$T" || exit 1
 export MDP=1 M1MDP=1
+# V34: no Sega CD - the launcher answers the game's commands itself (tools/merge_nocd.py)
+python3 "$HERE/tools/merge_nocd.py" "$T" || exit 1
 printf '# the program is built by edcd/build_edcd.sh (port/32x, CB_EDCD=1): this only hands it to the BootCamp build\nall:\n\tcp outrun.rom outrun.32x\nclean:\n\trm -f outrun.32x\n' > "$G/Makefile"
 
 echo "==> 4. the disc and the launcher (the BootCamp's build.sh, EDCD=1)"
