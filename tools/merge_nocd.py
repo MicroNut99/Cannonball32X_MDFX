@@ -17,7 +17,7 @@ the Sub-CPU and its listener do for this game, answering the SH2s' commands in C
   57 58           a word of the 4 KB buffer (work RAM 0xFFA000), as the stack's
   74 75           the buffer <-> a 4 KB piece of the EverDrive's save bank (31, through window 1, RV = 1, W on only
                   inside the write; read back and compared); COMM12 = 0x201, 0 failed; 75 with 0x8000: 0x201
-  103             the MD+ command (tools/merge_mdp.py): CD54, 0000, COMM2 at cart 0x03F7FA; COMM12 = 0x4D50
+  105             the MD+ command (tools/merge_mdp.py): CD54, 0000, COMM2 at cart 0x03F7FA; COMM12 = 0x4D50
   anything else   COMM0 cleared (45, 54: the CD's music - nothing)
 No interrupts (SR 0x2700 throughout). STATE (COMM12) ED10 at its start. Not run on a console when written.
 """
@@ -157,7 +157,7 @@ nocd_loop:
         beq     nc_save
         cmpi.b  #75,d0
         beq     nc_save
-        cmpi.b  #103,d0
+        cmpi.b  #105,d0
         beq     nc_mdp
 nc_done:
         move.w  #0,0xA15120
