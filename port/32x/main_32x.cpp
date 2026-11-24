@@ -1114,8 +1114,13 @@ static int8_t gMdp = -1;                    /* 1: MD+ answered "RATE" */
 static uint16_t gMdpDiag[6];
 static bool mdpCmd(uint16_t c)
 {
-    MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
-    MARS_SYS_COMM2 = 0xFFE / 2; MARS_SYS_COMM8 = c;      cdCmd(CD_CMD_BUF_PUT);
+    /* V32: piece 7 is cart 0x3F7000-0x3F7FFF, so 0x3F7FA / 0x3F7FE are the piece's bytes 0x7FA / 0x7FE. V30-V31 put
+       them at 0xFFA / 0xFFE (cart 0x3F7FFA / 0x3F7FFE): the words never went to MD+'s registers. The console's V31
+       line "1 1 0000 0000 0000 0000" said so: the copy done and read back, and 0x3F7FA / 0x3F7FE still zero. */
+    MARS_SYS_COMM2 = 0xFFA / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
+    MARS_SYS_COMM2 = 0xFFE / 2; MARS_SYS_COMM8 = 0;      cdCmd(CD_CMD_BUF_PUT);
+    MARS_SYS_COMM2 = 0x7FA / 2; MARS_SYS_COMM8 = 0xCD54; cdCmd(CD_CMD_BUF_PUT);
+    MARS_SYS_COMM2 = 0x7FE / 2; MARS_SYS_COMM8 = c;      cdCmd(CD_CMD_BUF_PUT);
     MARS_SYS_COMM2 = 7;
     CD_COMM12_16 = 0;
     if (!parkSlave()) return false;
