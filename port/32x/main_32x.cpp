@@ -643,7 +643,7 @@ static bool     gFxSum = false;
    every other second: LOADED FPGA CORE IS OLD: KIT 1<n>, WANT 13.
    V14: the kit is also found by what the core does (a SUM asked for: made or not), and a picture from a core
    without sums is verified by a second read of every line (slave_fx_copy). */
-enum { FX_KIT = 15 };                       /* (V41: 15 - the FM effects come from the core) */
+enum { FX_KIT = 16 };                       /* (V42: 16 - the FM effects come from the core; kit 15 played them wrong) */
 static int32_t  gFxKit = 0;
 static int32_t  gFxGfx = 0;                 /* the graphics' sum: 0 not asked, 1 right, 2 wrong, 3 the core made none */
 static uint32_t gFxGfxCore = 0, gFxGfxWant = 0;
@@ -695,7 +695,7 @@ static bool fxInit()                        /* the key; is the core there? then 
     const uint16_t can = fx_rd2(2);
     gFxRle = (can & 8) != 0;                /* (status bit 3: the core draws run-length pictures) */
     gFxSum = (can & 0x40) != 0;             /* (bit 6: SUM) */
-    gFxKit = (can & 0x800) ? 15 : (can & 0x80) ? 14 : (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;   /* bit 7: kit 14, the picture read ahead; bit 11: kit 15, the FM effects */
+    gFxKit = (can & 0x800) ? ((fx_rd2(19) >> 12) == 0xB ? 16 : 15) : (can & 0x80) ? 14 : (can & 0x40) ? 13 : (can & 0x20) ? 12 : (can & 8) ? 11 : 10;   /* bit 7: kit 14, the picture read ahead; bit 11: kit 15, the FM effects (word 19 says 16) */
     orfx_bind(fx_put, fx_putn, fx_state);
     if (!gFxSum)                            /* V14: the status says no SUM - ask for one all the same (an older
                                                core takes the word as nothing). A core that makes the sum is
@@ -1076,7 +1076,7 @@ static int     gSfxCount = 0;               /* effects in the pack (0: none load
 static uint8_t gSfxQ[4]; static int gSfxN = 0;
 #if CB_FX
 /* V41 (the owner, 29 Dec 2026: "add these using the FPGA"): the FM chip's effects - the start signals, the checkpoint
-   chime, the beeps, the coin - played by the core (kit 15, fpga/orfx/model/orfx_snd.h) from the cart, at the arcade's own
+   chime, the beeps, the coin - played by the core (kit 16, fpga/orfx/model/orfx_snd.h) from the cart, at the arcade's own
    44,100 Hz renders, whatever is attached. One read of the cart starts one. An older core: the Sega CD's PCM chip as
    before (without a Sega CD: nothing). */
 #include "../../fpga/orfx/model/orfx_snd.h"
@@ -1084,7 +1084,7 @@ enum { FX_SND_VOL = 31 };                   /* 16 = as rendered (peaks 0.12-0.35
 static bool fxSound(uint8_t cmd)
 {
     static const uint8_t cmds[] = { 0x94, 0x95, 0x86, 0x99, 0x9B, 0x84 };       /* tools/or_sdpack.py SND_CMDS */
-    if (gFxKit < 15) return false;
+    if (gFxKit < 16) return false;          /* (kit 15: noise in their place) */
     for (unsigned i = 0; i < sizeof cmds; i++)
         if (cmds[i] == cmd) { (void)*(volatile uint16_t*)FX_CART(ORFX_SND_CMD + 2 * (FX_SND_VOL << 3 | (i + 1))); return true; }
     return false;
@@ -2314,7 +2314,7 @@ int main()
                         p = putStr(b, "LOADED FPGA CORE IS OLD: KIT 1");   /* (which core answered, not which file
                                                                               is where) */
                         *p++ = (char)('0' + gFxKit % 10);
-                        p = putStr(p, ", WANT 15"); *p = 0;
+                        p = putStr(p, ", WANT 16"); *p = 0;
                     }
                     else
                     if (fxTrapRow)              /* the sums, every other second after a wrong one */

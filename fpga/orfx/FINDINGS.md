@@ -862,3 +862,23 @@ scores and settings without the Sega CD was never tested - use the SDFX method t
   slack positive (worst setup 2.646 ns, worst hold 0.113 ns); `mega-pro.rbf` 246,237 bytes, md5
   `0f8b69d449220284b746729d5de83b6a`. Quartus' warning about a constant at `orfx_snd.sv` line 39 (-32768) is harmless: the
   bits are right. **Not on the console yet.**
+
+## Kit 15 on the console (29 Dec 13:26, the owner's video, V41): noise in place of the effects -> kit 16, V42
+
+The owner: "The new sounds are not correct". The recording has bursts of noise at each effect's moment, each as long as its
+effect. Compared with the cart's own bytes: the core played the right number of frames from **the address with its upper 7
+bits gone** (0x000040 for 0x150040, 0x008E4C for 0x1C8E4C): the sprites' graphics. Correlation 0.60-0.63 for all four, the
+checkpoint's too (0.05 with the real effect).
+- **Why**: `orfx_snd.sv` wrote an address register (an array of four) in two goes, upper bits then lower. Verilator does
+  what that says. Quartus' log: `RAM logic ... v_at is uninferred due to inappropriate RAM size`: it took the array for a
+  RAM, then made registers of it, and the second write took the upper bits with it. `v_left`, written the same way but
+  cleared by reset, was not taken for a RAM and was right.
+- **Rule**: an array of registers is written an element at a time, whole; `ramstyle = "logic"`; cleared by reset. After a
+  build, the log is read for `uninferred` on our own arrays.
+- **Kit 16**: that. Status word 19 begins 0xB (kit 15: 0xA). The bench as kit 15's: 0 pictures and 0 of 104,180 sound frames
+  differ. V42 plays the effects with kit 16 only; with kit 15 they are silent.
+- The rest of the video: 30 FPS, run-length, until the pad's Y at 0:50 chose P1 (plain pictures, 35,840 words): 17-20 FPS from
+  there. `E` 36 -> 50 in four and a half minutes, the second number 0: 50 pictures read again, none shown wrong; it stands
+  still in the race and counts at the race's start and end. (Kit 14's run of 22 Nov: 0/0, in the race.) A setting kept:
+  `KEPT: ON THE SD CARD AT THE ED MENU` on the console; the reading back is not in the video.
+- **Not built yet, not on the console.**
