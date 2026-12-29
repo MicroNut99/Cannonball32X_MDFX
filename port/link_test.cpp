@@ -64,7 +64,8 @@ int main(int argc, char** argv)
         cb_tick(outrun.game_state == GS_INGAME ? 0x0010 : 0);
         if (pct != 100 && outrun.game_state == GS_INGAME && oroad.road_pos > 0x300000)
             oroad.road_pos -= (oinitengine.car_increment >> 16) * 303 / 100 * (100 - pct);
-        const bool pic = dir[0] && i >= from && i % every == 0;
+        const bool crash = getenv("CB_CRASHPICS") && ((osprites.jump_table[OSprites::SPRITE_CRASH].control & OSprites::ENABLE) || link2p.peer_crash());   /* only the crashes, either car's */
+        const bool pic = dir[0] && i >= from && i % every == 0 && (crash || !getenv("CB_CRASHPICS"));
         if (pic) render_and_check(i, dir);
         if (outrun.game_state != ls || link2p.result != lr || i % 150 == 0)
             printf("P%d tick %5d state %2d stage %d look %02x split %2d pos %4u speed %3u time %02x  gap %6.1f result %d  rx %u bad %u\n", who, i, outrun.game_state,

@@ -33,6 +33,8 @@ public:
     bool peer() const { return role && quiet < 45; }          // heard in the last 1.5 s
     int  peer_phase() const { return peer() ? rxphase : -1; }
 
+    bool peer_crash() const { return race && rseen && (rx[5] & 0x8000); }
+
     void open_lobby();
     void press_go(uint8_t level, uint16_t settings);          // player 1: start (again until player 2 has started)
     bool take_start(uint8_t* level, uint16_t* settings);      // true once, when the race is to begin on this console

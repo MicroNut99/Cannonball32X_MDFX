@@ -13,11 +13,21 @@
 #include "engine/otraffic.hpp"
 #include "engine/data/ozoom_lookup.hpp"
 
+#ifdef CB_LINK_TEST                     // the PC tests: sprites that were asked for and left out (port/host_main.cpp, CB_SCAN)
+int cb_scan_full = 0, cb_scan_row = 0, cb_scan_pal = 0;
+#define SCAN(n) (n)++
+#else
+#define SCAN(n) ((void)0)
+#endif
+
 void OSprites::do_spr_order_shadows(oentry* input)
 {
     // LayOut specific fix to avoid memory crash on over populated scenery segments
     if (spr_cnt_main + spr_cnt_shadow >= JUMP_ENTRIES_TOTAL)
+    {
+        SCAN(cb_scan_full);
         return;
+    }
 
     // Use priority as lookup into table. Assume we're on boundaries of 0x10
     uint16_t priority = (input->priority & 0x1FF) << 4;
@@ -31,6 +41,7 @@ void OSprites::do_spr_order_shadows(oentry* input)
         sprite_order[priority + bytes_to_copy + 1] = input->jump_index; // put at offset +2
         spr_cnt_main++;
     }
+    else SCAN(cb_scan_row);
 
     // Code to handle shadows under sprites
     // test_shadow: 
@@ -38,7 +49,10 @@ void OSprites::do_spr_order_shadows(oentry* input)
 
     // LayOut specific fix to avoid memory crash on over populated scenery segments
     if (spr_cnt_main + spr_cnt_shadow >= JUMP_ENTRIES_TOTAL)
+    {
+        SCAN(cb_scan_full);
         return;
+    }
 
     input->dst_index = spr_cnt_shadow;
     spr_cnt_shadow++;                       // Increment total shadow count

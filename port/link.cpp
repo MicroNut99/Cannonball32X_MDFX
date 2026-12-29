@@ -8,7 +8,7 @@
       3  the car's sprite (address / 2)      FINISHED / OUT: the race's ticks
       4  across the road, from the middle of the road half it is on
       5  0-5 the stage (engine's lookup), 6 the fork is chosen, 7 on the right half, 8 mirrored, 9 passengers,
-         10-11 wheels and brake light, 12-14 the car's colour, 15 crashing
+         10-11 the palette: wheels and brake light, or with 15: 1 = the flipped car's, 12-14 the car's colour, 15 crashing
       6  height over the road (8) | the passengers' row (4) | -
       7  sum
     GO (player 1's start): 1 the stage to start at, 2 the settings that must be the same (bits 0-11: main_32x.cpp's;
@@ -48,6 +48,9 @@ static int32_t progress()
 {
     return (int32_t)((ostats.cur_stage * (STAGE_LEN + FORK_LEN) + (forked() ? STAGE_LEN : 0)) << 8) + (int32_t)(oroad.road_pos >> 8);
 }
+/* the flipped car's palette (ocrash.cpp, crash_flip): the red one's is in the ROM's frame table, the others' +4 */
+static uint16_t flip_palette(int c) { return c == 0 ? roms.rom0p->read8(outrun.adr.sprite_crash_flip + 4) : OFerrari::palette_of(c) + 4; }
+static int kind(uint16_t pal) { const int k = pal - oferrari.ferrari_pal; return k >= 0 && k <= 3 ? k : 1; }
 static bool racing() { const int g = outrun.game_state; return g >= GS_START1 && g <= GS_BONUS; }
 
 void Link::set_role(int r)
@@ -124,7 +127,7 @@ void Link::build(uint16_t* t)
         int32_t up = 221 - f->y; if (up < -20) up = -20; if (up > 127) up = 127;
         t[5] = (uint16_t)((oroad.stage_lookup_off & 63) | (chosen() ? 0x40 : 0) | (rhs ? 0x80 : 0) |
                           ((f->control & OSprites::HFLIP) ? 0x100 : 0) | (crash ? 0x8000 : 0x200) |
-                          ((f->pal_src - oferrari.ferrari_pal) & 3) << 10 | colour << 12);
+                          kind(f->pal_src) << 10 | colour << 12);
         t[6] = (uint16_t)((up & 0xFF) << 8 | (oferrari.sprite_pass_y & 15) << 4);
     }
     t[7] = sum(t);
@@ -284,7 +287,8 @@ void Link::draw_rival()
     }
     if (rx[5] & 0x100) car->control |= OSprites::HFLIP;
     car->addr = (uint32_t)rx[3] << 1;
-    car->pal_src = oferrari.palette_of(pal) + ((rx[5] >> 10) & 3);
+    car->pal_src = (rx[5] & 0x8000) ? ((rx[5] >> 10) & 3) ? flip_palette(pal) : oferrari.palette_of(pal)
+                                    : oferrari.palette_of(pal) + ((rx[5] >> 10) & 3);
     int32_t fz = (0x200 * 509) / z; if (fz > 0x7FF) fz = 0x7FF;
     car->fix_zoom = (uint16_t)fz;
     car->zoom = (uint8_t)zoom;

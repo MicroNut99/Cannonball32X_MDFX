@@ -1737,7 +1737,7 @@ static bool optionsMenu()                   /* true: to the link cable's waiting
                 pageWait();
                 fill(0, FRAME_HEIGHT, SLOT_TEXT_BG);
                 char b[41], v[24];
-                menuLine(2, 8, "OUTRUN CD32X - PAUSED");
+                menuLine(2, 12, "OutRun 32X MDFX");
                 for (int i = first; i < NITEM && i < first + SHOWN; i++)
                 {
                     char c = sel == i ? '>' : ' ';
@@ -1792,7 +1792,7 @@ static bool optionsMenu()                   /* true: to the link cable's waiting
                 switch (sel)
                 {
                 case RESTART:   hint = "A/START: A NEW RACE FROM COCONUT BEACH"; break;
-                case LINK:      hint = !linkThere() ? "THE LINK CABLE: ONLY WITHOUT THE SEGA CD" : gLinkRole ? "A/START: GO  (LINK CABLE, PORT 2)" : "LEFT/RIGHT: PLAYER 1 OR 2 (LINK CABLE)"; break;
+                case LINK:      hint = !linkThere() ? "LINK CABLE: THE MD+ .CUE IS NEEDED" : gLinkRole ? "A/START: GO  (LINK CABLE, PORT 2)" : "LEFT/RIGHT: PLAYER 1 OR 2 (LINK CABLE)"; break;
                 case LEVEL:     hint = "A/START: RACE IT (ROUTE A = LEFT ROAD)"; break;
                 case TTRIAL:    hint = gTtBest[gTtStage] ? "A/START: GO  (THE BEST LAP IS KEPT)" : "A/START: GO  (NO BEST LAP YET)"; break;
                 case CONT:      hint = "A/START: GO  (THE BEST SCORES: 15 STAGES)"; break;

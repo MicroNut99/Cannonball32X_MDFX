@@ -13,11 +13,17 @@
 #include "frontend/config.hpp"
 #include "engine/outrun.hpp"
 #include "engine/oroad.hpp"
+#include "engine/ostats.hpp"
+#include "engine/osprites.hpp"
 #include "hwvideo/hwtiles.hpp"
 #include "hwvideo/hwsprites.hpp"
 #include "hwvideo/hwroad.hpp"
 #include "orfx_send.hpp"
 #include "../../fpga/orfx/model/orfx.h"
+
+#include "link.hpp"
+bool link_xfer(const uint16_t*, uint16_t*) { return false; }   /* (one console) */
+bool cb_force_ai = getenv("CB_AI") != 0;                        /* CB_AI=1: the arcade's demo driver, for long drives */
 
 static orfx_t fx;
 static uint16_t ref[ORFX_W * ORFX_H], got[ORFX_W * ORFX_H];
@@ -164,6 +170,8 @@ int main(int argc, char** argv)
         if (t > 30 * 3 && t < 30 * 5 && (t & 8)) pad = 0x0080;
         if (t > 30 * 8)             pad = 0x0010;
         if (t > 30 * 12 && ((t / 30) % 6) == 0) pad |= 0x0004;
+        if (const char* e = getenv("CB_START_LEVEL"))      /* a race from that stage, at frame 1200 */
+            if (t == 0) { outrun.start_level = (uint8_t)strtol(e, 0, 0); ostats.credits = 1; outrun.game_state = GS_INIT_GAME; }
         cb_tick(pad);
 
         nwords = 0;

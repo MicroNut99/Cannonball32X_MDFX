@@ -827,3 +827,10 @@ no Sega CD), Sega CD + disc without a `.cue` (the CD's start and audio), no Sega
 
 **V39 (29 Dec): two players over the link cable.** The owner: "Add two player support over the serial link cable. The
 D32XR project has code". docs/LINK_CABLE.md. No change to the core (kit 14). ares only when written.
+
+**V40 (29 Dec):** the options window's title is "OutRun 32X MDFX" (the owner's words). The other player's flipped car has
+the flip's palette (V39 gave it a wheel's). **A scan for missing graphics** (the owner: "there might be some when the car
+crashes"): `fx_host` over five routes, 33,000 frames, the demo driver and its crashes: 0 pixels differ from Cannonball's
+renderer, no colour without a slot. `CB_SCAN=1 cb_host` over ten runs, 3.6 million sprites, 40+ crashes: none left out
+for want of room (111 at most of 123), 35 with nothing in them, every one looked at a single blank line of a far object
+at the picture's edge. The car is not drawn in the demo's in-car view, crashes included: the engine's own rule.

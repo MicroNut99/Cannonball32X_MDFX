@@ -20,6 +20,7 @@
 #include "engine/oinitengine.hpp"
 #include "engine/oroad.hpp"
 #include "engine/ostats.hpp"
+#include "engine/ocrash.hpp"
 #include "render_cd32x.hpp"
 #include <string.h>
 #include "frontend/config.hpp"
@@ -31,10 +32,12 @@ extern uint16_t cd32x_palette[];
 #ifndef main                                        /* (port/link_test.cpp includes this file) */
 #include "link.hpp"
 bool link_xfer(const uint16_t*, uint16_t*) { return false; }
-bool cb_force_ai = false;
+bool cb_force_ai = getenv("CB_AI") != 0;                /* the arcade's demo driver, for long drives */
 #endif
 
 /* the pack holds tiles and sprites as big-endian 32-bit words (the SH2's order) */
+extern int cb_scan_full, cb_scan_row;
+static const uint32_t* gSprData;
 static void swap32(uint8_t* pack, int section)
 {
     const uint8_t* h = pack + 12 + section * 8;
@@ -138,6 +141,7 @@ int main(int argc, char** argv)
         uint32_t len = (h[4] << 24) | (h[5] << 16) | (h[6] << 8) | h[7];
         for (uint32_t i = 0; i < len; i += 2) { uint8_t t = pack[off + i]; pack[off + i] = pack[off + i + 1]; pack[off + i + 1] = t; }
     }
+    { const uint8_t* h = pack + 12 + PACK_SPRITES * 8; gSprData = (const uint32_t*)(pack + ((h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3])); }
     if (!cb_init(pack)) { printf("cb_init failed\n"); return 1; }
     if (const char* c = getenv("CB_CFG"))           // the options window's settings: jap proto arcadeobj keepbugs timerfix time0-3 cont
     {
@@ -170,7 +174,49 @@ int main(int argc, char** argv)
         if (t > 30 * 12 && ((t / 30) % 6) == 0) pad |= 0x0004;  // steer left now and then
         if (const char* e = getenv("CB_START_LEVEL"))     // the options window's LEVEL SELECT, 10 s into the race
             if (t == 30 * 20) { outrun.start_level = (uint8_t)strtol(e, 0, 0); outrun.game_state = GS_INIT_GAME; printf("start level %s\n", e); }
+        if (getenv("CB_STRAIGHT") && t > 30 * 8) pad = 0x0010;       /* gas only: into the first tree */
         cb_tick(pad);
+        const bool crash = (osprites.jump_table[OSprites::SPRITE_CRASH].control & OSprites::ENABLE) != 0;
+        if (getenv("CB_CRASHLOG") && crash)
+        {
+            const oentry& c = osprites.jump_table[OSprites::SPRITE_CRASH]; const oentry& f = osprites.jump_table[OSprites::SPRITE_FERRARI];
+            printf("rp %d roady %d,%d | ", c.road_priority, oroad.road_y[oroad.road_p0 + 0x280], oroad.road_y[oroad.road_p0 + 0x281]); printf("tick %d gs %d crash: ctl %02x x %d y %d zoom %d pr %d addr %x cnt %d | ferrari ctl %02x x %d y %d | state %d speed %d carx %d\n", i, outrun.game_state, c.control, c.x, c.y, c.zoom, c.priority, c.addr, c.counter, f.control, f.x, f.y, ocrash.crash_state, (int)(oinitengine.car_increment >> 16), oinitengine.car_x_pos);
+        }
+        if (getenv("CB_CRASHPICS")) { render_and_check(i, dir && crash && i % 3 == 0 ? dir : 0); continue; }
+        if (getenv("CB_SCAN"))              /* every sprite of every tick: left out, or its picture empty? */
+        {
+            static int empty = 0, drawn = 0, crashes = 0, most = 0;
+            static bool was = false;
+            if (crash && !was) crashes++;
+            was = crash;
+            if (osprites.sprite_count > most) most = osprites.sprite_count;
+            for (int k = 0; k < osprites.sprite_count; k++)
+            {
+                const uint16_t* d = osprites.sprite_entries[k].data;
+                if (d[0] & 0x4000) continue;                        /* (hidden) */
+                const int h = (d[5] >> 8) + 1, bank = (d[0] >> 9) & 7;
+                const uint32_t* s = gSprData + 0x10000 * (bank & 3);
+                int pitch = (int16_t)((d[2] >> 1) | ((d[4] & 0x1000) << 3)) >> 8;
+                bool some = bank < 4;
+                if (some)
+                {
+                    some = false;
+                    uint16_t a = d[1]; const int dir = (d[4] & 0x4000) ? 1 : -1;
+                    for (int y = 0; y < h && !some; y++, a += pitch)
+                        for (int x = 0; x < 64; x++)
+                        {
+                            const uint32_t w = s[(uint16_t)(a + dir * x)];
+                            for (int q = 0; q < 8; q++) { const int v = (w >> (q * 4)) & 15; if (v && v != 15) some = true; }
+                            if (some || ((dir > 0 ? w : w >> 24) & (dir > 0 ? 0xf0 : 0x0f)) == (dir > 0 ? 0xf0u : 0x0fu)) break;
+                        }
+                }
+                drawn++;
+                if (!some && empty++ < 12) printf("  tick %d stage %d: sprite entry %d (jump %d) bank %d offset %04x, %d lines from y %d: nothing in it\n", i, ostats.cur_stage, k, osprites.sprite_entries[k].scratch, bank, d[1], h, (d[0] & 0x1ff) - 256);
+            }
+            if (i == frames - 1) printf("scan: %d sprites drawn, %d crashes, at most %d in a tick, %d empty, %d over the total, %d over a depth's 14\n",
+                                        drawn, crashes, most, empty, cb_scan_full, cb_scan_row);
+            continue;
+        }
         render_and_check(i, (dir && i % 60 == 0) ? dir : 0);
         if (wav)
         {
