@@ -8,8 +8,21 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
-**V39 (29 Dec 2026): two players over the link cable** - two consoles, each with the game, joined at controller port 2;
-[docs/LINK_CABLE.md](docs/LINK_CABLE.md). Tested between two emulated consoles, not yet on two real ones.
+## OutRun 32X MDFX V42 (29 Dec 2026): what it is now
+For a 32X with a **Mega EverDrive PRO**, no Sega CD needed: the cart's FPGA draws the picture and plays the start signals, the
+checkpoint chime, the beeps and the coin; the music plays from the SD card (MD+); the scores and settings are kept in the
+EverDrive's save memory.
+
+- **On the console** (the owner, 29 Dec 2026): stage 1 at 28-30 pictures a second, the start signals and the checkpoint
+  chime right, the music, a crash; the stone arches of stage 2 at 12-20 pictures a second while the car is slow in them (V38
+  is as slow there in ares). A setting kept in the save memory. Not seen on the console yet: that it is read back after
+  switching off, the beeps, the coin, two players.
+- **Two players over the link cable** ([docs/LINK_CABLE.md](docs/LINK_CABLE.md)): between two emulated consoles only.
+- **To build**: your ROMs in `outrun/`, your music in `Music/`, then `NAME=OR_CD32X_EDCD14_V42 bash edcd/build_edcd.sh`
+  ([edcd/README.md](edcd/README.md)); the core (kit 16) with `fpga/orfx/quartus/build_orfx.bat`. On the SD card, in one folder:
+  the `.32X`, the `.cue` and `.bin` under the same name, `mega-pro.rbf`.
+
+The rest of this page is older and describes the first version (the Sega CD and the 4 MB RAM cart).
 
 **Status (12 Nov 2026): the game with CD music, the arcade's effects and the options window (M4, M5); on the Mega
 EverDrive PRO the cart's FPGA draws the picture ([fpga/orfx](fpga/orfx/README.md): on the console since run 10 -

@@ -884,3 +884,15 @@ checkpoint's too (0.05 with the real effect).
 - **Built by the owner, 29 Dec 13:45**: 10,948 LEs (71 %), every slack positive (the tightest 0.154 ns), 247,224 bytes, md5
   `17b6fce05a48c62ed7c9ae0c2d492bd8`. Quartus no longer names our arrays as RAMs, and its report has the four addresses as 21
   bits each, whole. **Not on the console yet.**
+
+## Kit 16 / V42 on the console (29 Dec 14:55, the owner's video, 121 s): the effects are right
+
+The owner: "Sounds good to me". Against the cart's own bytes: SIGNAL1 at 10.19 and 11.23 s (correlation 0.74, 0.69), SIGNAL2 at
+12.27 (0.82), the checkpoint chime at 92.4-93.6 (0.51); the addresses without their upper bits, kit 15's fault: 0.05 at most. The
+beeps and the coin were not asked for in this run.
+- The picture: 3,165 pictures looked through for one that differs from both its neighbours where those agree: only scenery at
+  speed and the road's bumps. 28-30 a second through stage 1.
+- The stone arches of stage 2: 12-20 a second for 13 s, the car stopped and starting again inside them. In ares (everdrive
+  timing), V38 and V42 with the same buttons: 16-26 and 20-26 a second there, the same moments. Not new; kit 14's run (V26)
+  went through at speed: 25-27, one second at 14.
+- Not in the video: the settings read back after switching off.
