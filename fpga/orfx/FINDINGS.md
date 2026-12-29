@@ -881,4 +881,6 @@ checkpoint's too (0.05 with the real effect).
   there. `E` 36 -> 50 in four and a half minutes, the second number 0: 50 pictures read again, none shown wrong; it stands
   still in the race and counts at the race's start and end. (Kit 14's run of 22 Nov: 0/0, in the race.) A setting kept:
   `KEPT: ON THE SD CARD AT THE ED MENU` on the console; the reading back is not in the video.
-- **Not built yet, not on the console.**
+- **Built by the owner, 29 Dec 13:45**: 10,948 LEs (71 %), every slack positive (the tightest 0.154 ns), 247,224 bytes, md5
+  `17b6fce05a48c62ed7c9ae0c2d492bd8`. Quartus no longer names our arrays as RAMs, and its report has the four addresses as 21
+  bits each, whole. **Not on the console yet.**
