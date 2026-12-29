@@ -15,7 +15,7 @@ this file holds is in the cart before the disc is read (Jumping Flash CD32X's to
                0x3C0000; fpga/ordbg: 0x3E0000) - the game never reads data there
     14 MB:     banks 16+ (the second PSRAM, which the game never maps): the FPGA renderer's own copy of the graphics
                (fpga/orfx/model/orfx.h): sprites 0x800000 (1 MB), tiles 0x900000 (256 KB), the road 0x940000 (64 KB,
-               2 bits a pixel); the rest of banks 8-27 zero; banks 28-31 are never in the file (bank 31 is the
+               2 bits a pixel), and from kit 15 the FM effects 0x950000 (SFX_DIR=<tools/sfx_render's folder>); the rest of banks 8-27 zero; banks 28-31 are never in the file (bank 31 is the
                EverDrive OS's save bank)
 
 The file is padded to the full size and the header's ROM end (0x1A4) and checksum (0x18E) are set for it. The
@@ -27,6 +27,28 @@ PACK_AT = 0x080000
 MARK_AT = 0x07FFE0
 DBG_WIN = 0x380000                      # the cores' windows start here (fpga/orfx: commands 0x380000)
 GFX_SPRITES, GFX_TILES, GFX_ROAD = 0x800000, 0x900000, 0x940000
+SND_BANK = 0x950000                     # kit 15: the FM effects (fpga/orfx/model/orfx_snd.h), effects 1-6 in this order
+SND_CMDS = [(0x94, 'SIGNAL1'), (0x95, 'SIGNAL2'), (0x86, 'YM_CHECKPOINT'), (0x99, 'BEEP1'), (0x9B, 'BEEP2'), (0x84, 'COIN_IN')]
+
+def sound_bank(folder):
+    """the arcade's effects as tools/sfx_render made them (cmd_XX.wav, 44,100 Hz, 16-bit stereo), nothing changed but the
+    silence before and after them cut and the words turned big-endian"""
+    import wave, array
+    bank, at = bytearray(64), 64
+    for n, (cmd, name) in enumerate(SND_CMDS, 1):
+        w = wave.open(os.path.join(folder, 'cmd_%02X.wav' % cmd))
+        if (w.getnchannels(), w.getsampwidth(), w.getframerate()) != (2, 2, 44100): sys.exit(f'cmd_{cmd:02X}.wav: not 44,100 Hz 16-bit stereo')
+        a = array.array('h', w.readframes(w.getnframes()))
+        if sys.byteorder == 'big': a.byteswap()
+        loud = [i // 2 for i, v in enumerate(a) if abs(v) > 16]
+        if not loud: sys.exit(f'cmd_{cmd:02X}.wav: silent')
+        a = a[loud[0] * 2:(loud[-1] + 1) * 2]
+        frames = len(a) // 2
+        struct.pack_into('>II', bank, 8 * n, SND_BANK - 0x800000 + at, frames)
+        if sys.byteorder == 'little': a.byteswap()
+        bank += a.tobytes(); at = len(bank)
+        print(f'    effect {n} {name:14} {frames / 44100:5.2f} s')
+    return bytes(bank)
 
 def main():
     if len(sys.argv) not in (4, 5, 7, 8):
@@ -83,6 +105,12 @@ def main():
         rom[GFX_SPRITES:GFX_SPRITES + len(spr)] = spr
         rom[GFX_TILES:GFX_TILES + len(til)] = til
         rom[GFX_ROAD:GFX_ROAD + len(packed)] = packed
+        snd = os.environ.get('SFX_DIR')
+        if snd:                         # kit 15's effects
+            bank = sound_bank(snd)
+            if SND_BANK + len(bank) > len(rom): sys.exit('the effects do not fit')
+            rom[SND_BANK:SND_BANK + len(bank)] = bank
+            print(f'    0x{SND_BANK:06X}  the FM effects for the FPGA  {len(bank)} bytes')
     rom[0x1A0:0x1A8] = struct.pack('>II', 0, size - 1)
     s = sum(struct.unpack('>%dH' % ((len(rom) - 0x200) // 2), bytes(rom[0x200:]))) & 0xFFFF
     rom[0x18E:0x190] = struct.pack('>H', s)

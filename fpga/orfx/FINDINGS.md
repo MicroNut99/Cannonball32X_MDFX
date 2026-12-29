@@ -834,3 +834,27 @@ crashes"): `fx_host` over five routes, 33,000 frames, the demo driver and its cr
 renderer, no colour without a slot. `CB_SCAN=1 cb_host` over ten runs, 3.7 million sprites, 44 crashes: none left out
 for want of room (111 at most of 123), 35 with nothing in them, the nine looked at each a single blank line of a far object
 at the picture's edge. The car is not drawn in the demo's in-car view, crashes included: the engine's own rule.
+
+**V41 / kit 15 (29 Dec): the FM effects from the FPGA; the scores without a Sega CD.** The owner: "Without the Sega CD, the
+sounds from its PCM chip are missing: signals, checkpoint chime, beeps and coin - add these using the FPGA" and "Saving high
+scores and settings without the Sega CD was never tested - use the SDFX method to save to the SD card".
+
+- **The effects** (`model/orfx_snd.h` the definition, `rtl/orfx_snd.sv`): the arcade's own renders (`tools/sfx_render`),
+  44,100 Hz, 16-bit stereo, uncompressed, in the second PSRAM at cart 0x950000 (`tools/or_sdpack.py`, 982 KB with this ROM
+  set); one console read of 0x3D3A00 + 2c starts one (c = volume << 3 | effect), four voices. The sound's words come through
+  the renderer's PSRAM channel when the renderer asks for none. Status word 2 bit 11 says kit 15, word 19 what plays.
+  The game (`main_32x.cpp` fxSound) uses it whenever the core is kit 15, Sega CD or not; an older core: as before.
+- **With MD+** krikzz's `everdrive.sv` sends MD+'s sound alone to the DAC. `mapper/everdrive.sv` is his file with that line
+  changed: MD+'s and the mapper's added, held at 16 bits. His own file is not touched; only this project builds with ours.
+- Volume 31 of 16 (x 1.94): the renders peak at 0.12-0.35 of the range, the music near all of it. `FX_SND_VOL`.
+- Verilator (`sim/`): 57 frames, sampled at 13 and at 16 clocks: 0 pictures differ, 52,087 and 52,093 sound frames all equal
+  to the model's with 2,000 commands among the drawing; a sound frame is ready 199 clocks after its tick at the latest (of
+  1,134). The cost to a picture with the voices nearly always playing: 19.14 ms on average, kit 14 18.62 (this stream).
+- ares (`orfx15`): the start signals are in its recorded sound, at their places, at the gain set. The checkpoint chime, the
+  beeps and the coin were not reached in a run. ares has no MD+ mix to test: the sum in `everdrive.sv` is not simulated.
+- **The scores**: MD+ and the MCU's file commands exclude each other (SDCard-DeepStorage medpro, 4b), so a file on the card
+  cannot be written while MD+ plays the music. The way is DOOM32X_SDFX's PRO one: the save bank (31), which the
+  EverDrive's OS keeps on the card. The launcher declares the save RAM and `merge_nocd.py`'s 74 / 75 do it; no code change
+  was needed. ares, no Sega CD: a setting changed - `KEPT: ON THE SD CARD AT THE ED MENU`; started again with that save -
+  `READ FROM THE SD CARD`, the setting as left.
+- **Not built with Quartus, not on the console.**

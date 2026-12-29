@@ -85,6 +85,19 @@ module map_orfx(
     wire        fx_r_oe, fx_s_oe, fx_s_we_lo, fx_s_we_hi;
     wire [15:0] fx_frames, fx_time;
     wire        fx_busy;
+    // kit 15: the FM effects, through the cart's sound at 44,100 Hz. With MD+ playing, krikzz's everdrive.sv took MD+'s
+    // sound alone; ours (quartus/everdrive_mix.py: his file with one line changed) adds the mapper's to it
+    DacBus dac;
+    wire signed [15:0] snd_l, snd_r;
+    dac_controller dac_inst(
+        .clk(clk),
+        .rst(mai.map_rst),
+        .snd_on(fx_on),
+        .rate(16'd44100),
+        .snd_l(snd_l),
+        .snd_r(snd_r),
+        .dac(dac)
+    );
     orfx_core fx(
         .clk(clk),
         .rst(mai.map_rst | mai.sys_rst),
@@ -106,6 +119,9 @@ module map_orfx(
         .s_we_lo(fx_s_we_lo),
         .s_we_hi(fx_s_we_hi),
         .sram_do(mai.sram_do),
+        .snd_tick(dac.next_sample),
+        .snd_l(snd_l),
+        .snd_r(snd_r),
         .st_frames(fx_frames),
         .st_time(fx_time),
         .st_busy(fx_busy),
@@ -116,6 +132,7 @@ module map_orfx(
 //************************************************************************************* the outputs
     always_comb begin
         mout = mout_ssf;
+        mout.dac = dac;                         // the effects (silence while the renderer is off)
         mout.pi_di = dbg_pi;                    // the MCU's view (map_ssf leaves it unused)
         if (fx_on) begin                        // the renderer's memories: its registers at their pins, nothing else
             mout.rom1.addr  = fx_r_addr;

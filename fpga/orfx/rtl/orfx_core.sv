@@ -73,6 +73,11 @@ module orfx_core (
     output reg        s_we_hi,
     input      [15:0] sram_do,
 
+    // kit 15: the FM effects (orfx_snd.sv): a frame a tick
+    input             snd_tick,
+    output signed [15:0] snd_l,
+    output signed [15:0] snd_r,
+
     // for the debug core / the testbench
     output     [15:0] st_frames,
     output     [15:0] st_time,          // the last frame's time, 20 us units
@@ -229,18 +234,38 @@ module orfx_core (
     reg [15:0] p_q;
     reg  [2:0] p_cnt;
     wire       p_idle = !p_busy & !p_req & !p_pend;
+    // kit 15: a word for the sound (snd_req held until snd_vld), only when the renderer asks for none; its own data and
+    // valid, so the renderer sees a sound's read as the channel being busy, nothing else
+    wire        snd_req;
+    wire [22:0] snd_a;
+    reg         snd_vld, p_snd;
+    reg  [15:0] snd_q;
     always @(posedge clk) begin
-        p_vld <= 1'b0;
-        if (rst) begin p_busy <= 1'b0; p_pend <= 1'b0; r_oe <= 1'b0; end
+        p_vld <= 1'b0; snd_vld <= 1'b0;
+        if (rst) begin p_snd <= 1'b0; p_busy <= 1'b0; p_pend <= 1'b0; r_oe <= 1'b0; end
         else if (!p_busy) begin
-            if (p_req) begin p_busy <= 1'b1; p_cnt <= 3'd0; r_addr <= p_a; r_oe <= 1'b1; end
-            else if (p_pend) begin p_busy <= 1'b1; p_pend <= 1'b0; p_cnt <= 3'd0; r_addr <= p_pa; r_oe <= 1'b1; end
+            if (p_req) begin p_snd <= 1'b0; p_busy <= 1'b1; p_cnt <= 3'd0; r_addr <= p_a; r_oe <= 1'b1; end
+            else if (p_pend) begin p_snd <= 1'b0; p_busy <= 1'b1; p_pend <= 1'b0; p_cnt <= 3'd0; r_addr <= p_pa; r_oe <= 1'b1; end
+            else if (snd_req & !snd_vld) begin p_snd <= 1'b1; p_busy <= 1'b1; p_cnt <= 3'd0; r_addr <= snd_a; r_oe <= 1'b1; end
         end else begin
             if (p_req) begin p_pend <= 1'b1; p_pa <= p_a; end   // (a request while busy is kept, never lost)
             p_cnt <= p_cnt + 3'd1;
-            if (p_cnt == 3'd6) begin p_q <= rom1_do; r_oe <= 1'b0; p_busy <= 1'b0; p_vld <= 1'b1; end
+            if (p_cnt == 3'd6) begin
+                r_oe <= 1'b0; p_busy <= 1'b0;
+                if (p_snd) begin snd_q <= rom1_do; snd_vld <= 1'b1; end
+                else begin p_q <= rom1_do; p_vld <= 1'b1; end
+            end
         end
     end
+
+//------------------------------------------------------------------------------------- kit 15: the FM effects
+    wire [15:0] snd_stat;
+    orfx_snd snd (
+        .clk(clk), .rst(rst | !on_r), .tick(snd_tick),
+        .cmd(rd_go4 & on_r & a2[21:9] == 13'h1E9D), .cmd_c(a2[8:1]),        // 0x3D3A00-0x3D3BFF
+        .req(snd_req), .a(snd_a), .vld(snd_vld), .d(snd_q),
+        .stat(snd_stat), .snd_l(snd_l), .snd_r(snd_r)
+    );
 
 //------------------------------------------------------------------------------------- the SRAM channel
     // The SRAM is the core's alone: every access is this channel's, its pins from these registers.
@@ -887,7 +912,7 @@ module orfx_core (
     end
 
     assign st_busy = rendering | summing | sum_req | q_n != 11'd0 | e_st != E_IDLE;
-    always @(posedge clk) status <= {5'd0, gap_seen, unit_bad, q_lost, 1'b1, 1'b1, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum); bit 6: kit 13 (SUM); bit 7: kit 14 (the picture read ahead)
+    always @(posedge clk) status <= {4'd0, 1'b1, gap_seen, unit_bad, q_lost, 1'b1, 1'b1, 1'b1, shown, 1'b1, 1'b1, 1'b0, st_busy};   // bit 3: run-length pictures; bit 5: kit 12 (held answers, the picture's sum); bit 6: kit 13 (SUM); bit 7: kit 14 (the picture read ahead); bit 11: kit 15 (the FM effects)
     assign st_frames = frames;
     assign st_time = time20;
 
@@ -1247,7 +1272,7 @@ module orfx_core (
                 3'd0: q_s = sum_q[31:16];
                 3'd1: q_s = sum_q[15:0];
                 3'd2: q_s = {sum_kq, n_sum};
-                default: q_s = 16'h0000;
+                default: q_s = snd_stat;                                   // 19: the effects (kit 15)
             endcase
     end
 //------------------------------------------------------------------------------------- the MCU's view (debug core

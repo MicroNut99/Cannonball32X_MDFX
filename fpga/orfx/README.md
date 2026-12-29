@@ -8,6 +8,7 @@ game drew at 6 FPS on the console (118 ms of drawing a frame).
 | `model/orfx.h`, `orfx.c` | the definition: the command stream, the cart windows, the picture a line at a time (road, tiles, road, sprites, text, as Cannonball's video.cpp), the 32X palette slots |
 | `../../port/orfx/` | the SH2's sender (dirty marks, diffs) and `fx_host`: the PC bench (the model against Cannonball's renderer) |
 | `rtl/orfx_core.sv` | the core; `mapper/map_orfx.sv`: krikzz's map_ssf (unchanged) + the debug recorder (fpga/ordbg) + the core |
+| `model/orfx_snd.*`, `rtl/orfx_snd.sv`, `mapper/everdrive.sv` | kit 15: the FM effects, and krikzz's file with one line changed so they mix with MD+ |
 | `sim/` | Verilator: fx_host's stream through the console's pins, every picture against the model |
 | `quartus/build_orfx.bat` | the build on the owner's PC: `disc\mega-pro.rbf` |
 | `ares-orfx-model.patch` | the model in ares_android's EverDrive board (`mega-pro.rbf.ares` = `orfx`), with traps and injected faults: the eleven commits of ares_android's `ordbg-model` branch that make it (its pull request 3), in order |

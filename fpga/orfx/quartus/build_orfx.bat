@@ -1,9 +1,9 @@
 @echo off
-rem build_orfx.bat - OutRun CD32X: the EverDrive PRO's renderer core (mega-pro.rbf: the FPGA draws the game)
+rem build_orfx.bat - OutRun CD32X: the EverDrive PRO's renderer core (mega-pro.rbf: the FPGA draws the game and plays the FM effects: kit 15)
 rem
 rem Double-click it. It copies this repository's renderer, the debug recorder and the mapper (fpga\orfx, fpga\ordbg)
 rem into krikzz's FPGA tree, builds the map_orfx project with Quartus, and copies the result to disc\mega-pro.rbf in
-rem this repository (with disc\mega-pro.rbf.ares: "orfx", for ares). Use it with EDCD_OR_CD32X_EDCD14_V4.32X (or
+rem this repository (with disc\mega-pro.rbf.ares: "orfx15", for ares). Use it with EDCD_OR_CD32X_EDCD14_V4.32X (or
 rem later): beside it on the SD card, or over USB (the Linux kit). Without it the SH2s draw, as before.
 rem
 rem The two folders below are the ones on the owner's PC; change them if yours differ.
@@ -22,6 +22,9 @@ copy /y "%SRC%\mapper\hub.sv"       "%FPGA%\mapper\map_orfx\" >nul
 copy /y "%SRC%\mapper\map_orfx.sv" "%FPGA%\mapper\map_orfx\" >nul
 copy /y "%DBG%\rtl\ordbg_core.sv"   "%FPGA%\mapper\map_orfx\" >nul
 copy /y "%SRC%\rtl\orfx_core.sv"    "%FPGA%\mapper\map_orfx\" >nul
+copy /y "%SRC%\rtl\orfx_snd.sv"     "%FPGA%\mapper\map_orfx\" >nul
+rem krikzz's everdrive.sv with one line changed (the effects added to MD+'s music); his own file is not touched
+copy /y "%SRC%\mapper\everdrive.sv" "%FPGA%\mapper\map_orfx\" >nul
 rem krikzz's SSF mapper, unchanged: map_orfx runs it inside (as Rayman CD32X's map_rayfx does)
 copy /y "%FPGA%\mapper\map_ssf\map_ssf.sv" "%FPGA%\mapper\map_orfx\" >nul
 copy /y "%SRC%\quartus\mega-pro.qpf" "%FPGA%\fpga_pro\map_orfx\" >nul
@@ -42,9 +45,11 @@ copy /y "%FPGA%\fpga_pro\map_orfx\output_files\mega-pro.rbf" "%REPO%\disc\mega-p
 copy /y "%FPGA%\fpga_pro\map_orfx\output_files\mega-pro.fit.summary" "%REPO%\disc\orfx.fit.summary.txt" >nul
 copy /y "%FPGA%\fpga_pro\map_orfx\output_files\mega-pro.sta.summary" "%REPO%\disc\orfx.sta.summary.txt" >nul
 rem ares (ares_android + fpga\orfx\ares-orfx-model.patch): the sidecar names the model
->"%REPO%\disc\mega-pro.rbf.ares" echo orfx
+>"%REPO%\disc\mega-pro.rbf.ares" echo orfx15
+rem (the SD card folder beside this kit, if there is one: everything for the card in one place)
+if exist "%REPO%\OutRun" copy /y "%REPO%\disc\mega-pro.rbf" "%REPO%\OutRun\mega-pro.rbf" >nul
 certutil -hashfile "%REPO%\disc\mega-pro.rbf" MD5
 echo.
-echo Done: disc\mega-pro.rbf - the renderer core. Copy it to the Linux USB kit (or_usb_linux\mega-pro.rbf).
+echo Done: disc\mega-pro.rbf - the core, kit 15 (and in the OutRun folder beside this kit, if it is there).
 echo Check the slack lines above: none may be negative.
 pause

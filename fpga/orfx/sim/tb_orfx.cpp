@@ -29,6 +29,7 @@
 #include "Vorfx_core___024root.h"
 extern "C" {
 #include "../model/orfx.h"
+#include "../model/orfx_snd.h"
 }
 
 static Vorfx_core* top;
@@ -54,8 +55,32 @@ static void mem_eval()
     top->rom1_do = (top->r_oe && ps_steady >= 4) ? psram[pa] : 0xDEAD;
 }
 
+// kit 15's sound beside everything else: the model takes each command and each frame when the core does, every sample compared
+static orfx_snd_t snd_m;
+static std::vector<uint8_t> snd_sent; static size_t snd_done = 0;
+static unsigned snd_ticks = 0, snd_bad = 0, snd_loud = 0, snd_late = 0, snd_most = 0;
+static uint16_t snd_rd(void*, uint32_t at) { return psram[at >> 1 & 0x3fffff]; }
+static void snd_follow(int st0, int n0)
+{
+    auto r = top->rootp;
+    if (r->orfx_core__DOT__snd__DOT__n_cmd != n0) {
+        if (snd_done >= snd_sent.size()) { if (snd_bad++ < 8) printf("SOUND: a command nobody sent (clock %llu)\n", (unsigned long long)clocks); }
+        else orfx_snd_cmd(&snd_m, snd_sent[snd_done++], snd_rd, 0);
+    }
+    if (st0 == 7) {
+        int16_t l, rr; orfx_snd_tick(&snd_m, snd_rd, 0, &l, &rr);
+        snd_ticks++; if (l || rr) snd_loud++;
+        if (l != (int16_t)top->snd_l || rr != (int16_t)top->snd_r)
+            if (snd_bad++ < 8) printf("SOUND: frame %u: the core %d %d, the model %d %d\n", snd_ticks, (int16_t)top->snd_l, (int16_t)top->snd_r, l, rr);
+    }
+}
 static void tick()
 {
+    const int snd_st0 = top->rootp->orfx_core__DOT__snd__DOT__st, snd_n0 = top->rootp->orfx_core__DOT__snd__DOT__n_cmd;
+    static unsigned since = 0;
+    top->snd_tick = !top->rst && clocks % 1134 == 1133;
+    if (top->snd_tick && top->rootp->orfx_core__DOT__snd__DOT__t_due) snd_late++;       // (the last frame not begun yet)
+    if (top->snd_tick) since = 0; else since++;
     // the PSRAM's settle time: the address and OE steady
     uint32_t pa = top->r_oe ? (top->r_addr >> 1) : 0xffffffff;
     if (pa == ps_addr_last) ps_steady++; else { ps_steady = 0; ps_addr_last = pa; }
@@ -78,6 +103,8 @@ static void tick()
     top->clk = 1; mem_eval(); top->eval();
     mem_eval(); top->eval();
     clocks++;
+    if (!top->rst) snd_follow(snd_st0, snd_n0);
+    if (snd_st0 == 7 && since > snd_most) snd_most = since;
     if (top->rootp->orfx_core__DOT__rendering) st_hist[top->rootp->orfx_core__DOT__r_st & 63]++;
 }
 
@@ -217,6 +244,16 @@ int main(int argc, char** argv)
     };
     put_ps(gs, 0x000000); put_ps(gt, 0x100000); put_ps(gr, 0x140000);
     for (auto& w : sram) w = (uint16_t)rnd();
+    {   // kit 15: a bank of noise, six effects of 0.1-5 thousand frames
+        uint32_t at = ORFX_SND_AT + 64;
+        for (int n = 1; n <= 6; n++) {
+            uint32_t fr = 100 + rnd() % 5000, t = (ORFX_SND_AT + 8 * n) >> 1;
+            psram[t] = at >> 16; psram[t + 1] = (uint16_t)at; psram[t + 2] = fr >> 16; psram[t + 3] = (uint16_t)fr;
+            for (uint32_t i = 0; i < fr * 2; i++) psram[(at >> 1) + i] = (uint16_t)(rnd() >> (n == 6 ? 0 : 3));
+            at += fr * 4;
+        }
+        orfx_snd_reset(&snd_m);
+    }
 
     static orfx_t m;
     orfx_init(&m, gs.data(), gt.data(), gr.data());
@@ -275,6 +312,12 @@ int main(int argc, char** argv)
             while (status() & 1) {              // (the core draws; the console reads the shown picture now and then)
                 if (getenv("PROFILE")) prof();
                 for (int k = 0; k < 40; k++) {
+                    if (rnd() % 3000 == 0) {                    // kit 15: an effect now and then, three at once sometimes
+                        for (int n = 1 + (rnd() % 4 == 0) * 2; n && snd_sent.size() - snd_done < 4; n--) {     // (4 wait at most: more are dropped, as in the core)
+                            const uint8_t c = (uint8_t)((rnd() % 40 == 0 ? 7 : rnd() % 7) | (rnd() & 31) << 3);
+                            snd_sent.push_back(c); con_read(ORFX_SND_CMD + 2 * c, false);
+                        }
+                    }
                     if (getenv("STRAY") && rnd() % 5 == 0) {    // the console reads its ROM, /OE low, and its address
                         top->ce_lo_n = 0; top->oe_n = 0;        // passes through the picture's range for 1-2 clocks
                         top->addr = 0x100000 + (rnd() & 0xffffe); for (int n = 1 + rnd() % 6; n; n--) tick();
@@ -407,12 +450,16 @@ int main(int argc, char** argv)
     printf("sums asked (SUM): %d, %d not the model's, %d of the turned-over bits not shown, %d units sent again; "
            "a page of tile RAM %.2f ms at most, the graphics %.1f ms\n", sums, sum_bad, sum_missed, sum_retries,
            sum_worst[0] / 50000.0, sum_worst[1] / 50000.0);
+    const uint16_t snd_w = con_read(ORFX_STATUS + 0x26, false);
+    if ((snd_w & 0xf0ff) != (orfx_snd_status(&snd_m) & 0xf0ff) || snd_done != snd_sent.size()) { snd_bad++; printf("SOUND: status %04x, the model %04x; %zu commands sent, %zu taken\n", snd_w, orfx_snd_status(&snd_m), snd_sent.size(), snd_done); }
+    printf("the effects (kit 15): %zu commands, %u frames (%u not silent), %u wrong, %u late; a frame made %u clocks after its tick at most (of 1134)\n",
+           snd_sent.size(), snd_ticks, snd_loud, snd_bad, snd_late, snd_most);
     printf("  when the picture's answer was there (kit 14: the next word read ahead):");
     for (int i = 0; i < 20; i++) if (late_hist[i]) printf(" %d ns %.1f%%", i * 20, 100.0 * late_hist[i] / pic_reads);
     printf("\n");
     const bool late = late_max > 13;            /* 260 ns: the console takes it at about 320 */
     if (late) printf("TRAP LATE: a picture word took more than 260 ns\n");
-    const bool fail = bad || sram_viol || hold_viol || late || sum_bad || sum_missed;
+    const bool fail = bad || sram_viol || hold_viol || late || sum_bad || sum_missed || snd_bad || snd_late;
     printf("%s\n", fail ? "FAIL" : "PASS");
     delete top;
     return fail ? 2 : 0;

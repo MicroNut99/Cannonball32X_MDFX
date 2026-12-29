@@ -329,6 +329,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/map_ssf.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/map_orfx.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/ordbg_core.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/orfx_core.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/orfx_snd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../top.sv
 set_global_assignment -name SDC_FILE ../clocks.sdc
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/var.sv
@@ -336,7 +337,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/sys_cfg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/structs.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/pi.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/pi_map.sv
-set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/everdrive.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/map_orfx/everdrive.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/mdp.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/map_sys.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../mapper/lib_base/map_nom.sv
