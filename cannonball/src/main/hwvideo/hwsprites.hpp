@@ -7,6 +7,7 @@ class video;
 class hwsprites
 {
 public:
+    uint16_t* back() { return ram; }        // CD32X: the half the engine writes (engine/ospritesfast.cpp)
 #ifdef CD32X
     friend class Cd32xRender;   // CD32X: the band renderer (port/render_cd32x.cpp)
     friend struct OrfxAccess;   // CD32X: the FPGA renderer's sender (port/orfx/orfx_send.cpp)

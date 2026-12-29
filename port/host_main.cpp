@@ -28,6 +28,12 @@
 
 extern uint16_t cd32x_palette[];
 
+#ifndef main                                        /* (port/link_test.cpp includes this file) */
+#include "link.hpp"
+bool link_xfer(const uint16_t*, uint16_t*) { return false; }
+bool cb_force_ai = false;
+#endif
+
 /* the pack holds tiles and sprites as big-endian 32-bit words (the SH2's order) */
 static void swap32(uint8_t* pack, int section)
 {

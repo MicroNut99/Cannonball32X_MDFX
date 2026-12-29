@@ -46,7 +46,7 @@ public:
     uint8_t no_sprites;
 
     // Total number of object entries, including SPRITE_ENTRIES, FERRARI, PASSENGERS, TRAFFIC etc.
-    const static uint8_t JUMP_ENTRIES_TOTAL = SPRITE_ENTRIES + 24;
+    const static uint8_t JUMP_ENTRIES_TOTAL = SPRITE_ENTRIES + 25;
 
     const static uint8_t SPRITE_FERRARI = SPRITE_ENTRIES + 1;
     const static uint8_t SPRITE_PASS1   = SPRITE_ENTRIES + 2;   // Passengers
@@ -71,6 +71,10 @@ public:
     const static uint8_t SPRITE_CRASH_PASS2_S  = SPRITE_ENTRIES + 20;
 
     const static uint8_t SPRITE_FLAG  = SPRITE_ENTRIES + 21;    // Flag Man
+
+    const static uint8_t SPRITE_RIVAL    = SPRITE_ENTRIES + 22;  // CD32X (port/link.cpp): the other player's Ferrari
+    const static uint8_t SPRITE_RIVAL_P1 = SPRITE_ENTRIES + 23;  // and its passengers
+    const static uint8_t SPRITE_RIVAL_P2 = SPRITE_ENTRIES + 24;
 
 	// Jump Table Sprite Entries
 	oentry jump_table[JUMP_ENTRIES_TOTAL]; 

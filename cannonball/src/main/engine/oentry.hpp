@@ -61,6 +61,10 @@ public:
     //            0 = Hide Sprite
 	uint8_t zoom;
 
+	// CD32X (port/link.cpp): not 0 = the sprite's one size, this hardware zoom (0x200 full, 0x7FF a quarter), in
+	// place of the zoom table and its five sizes
+	uint16_t fix_zoom;
+
 	// +09 [Byte] 1/ Draw Routine To Use. [4-bits] dddd----
 	//	 		  2/ Draw Properties.     [4-bits]: ----yyxx
 	//
@@ -184,5 +188,6 @@ public:
         traffic_near_speed = 0;
         yw = 0;
         pass_props = 0;
+        fix_zoom = 0;
 	}
 };

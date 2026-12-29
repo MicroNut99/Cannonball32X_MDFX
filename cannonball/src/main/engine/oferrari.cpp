@@ -119,6 +119,8 @@ void OFerrari::init(oentry *f, oentry *p1, oentry *p2, oentry *s)
     ferrari_pal = FERRARI_PALETTES[config.engine.car_pal];
 }
 
+uint16_t OFerrari::palette_of(int colour) { return FERRARI_PALETTES[colour]; }
+
 // CD32X: the options window's TURBO and CAR COLOUR (init()'s lines), without resetting the car
 void OFerrari::apply_options()
 {
@@ -327,7 +329,12 @@ void OFerrari::logic()
 // Source: 0x9CB4
 void OFerrari::ferrari_normal()
 {
+#ifdef CB_LINK_TEST                         // CD32X: port/link_test.cpp, the arcade's demo driver at the wheel
+    extern bool cb_force_ai;
+    if (cb_force_ai && outrun.game_state == GS_INGAME)
+#else
     if (FORCE_AI && outrun.game_state == GS_INGAME)
+#endif
     {
         oattractai.tick_ai_enhanced();
         setup_ferrari_sprite();

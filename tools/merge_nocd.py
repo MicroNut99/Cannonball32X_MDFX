@@ -20,6 +20,7 @@ the Sub-CPU and its listener do for this game, answering the SH2s' commands in C
   57 58           a word of the 4 KB buffer (work RAM 0xFFA000), as the stack's
   74 75           the buffer <-> a 4 KB piece of the EverDrive's save bank (31, through window 1, RV = 1, W on only
                   inside the write; read back and compared); COMM12 = 0x201, 0 failed; 75 with 0x8000: 0x201
+  106             two players over the link cable on controller port 2 (below, "the link cable")
   105             the MD+ command (tools/merge_mdp.py): CD54, 0000, COMM2 at cart 0x03F7FA; COMM12 = 0x4D50
   anything else   COMM0 cleared (45, 54: the CD's music - nothing)
 No interrupts (SR 0x2700 throughout). STATE (COMM12) ED10 at its start. Not run on a console when written.
@@ -143,7 +144,10 @@ nocd_loop:
         lea     0xA15000,a0
         move.w  0x0120(a0),d7
         bne.b   1f
-        moveq   #40,d0                  /* idle: a short pause before COMM0 is read again */
+        tst.b   0xFFB000+LK_ROLE        /* idle: the link cable */
+        beq.b   3f
+        bsr     lk_poll
+3:      moveq   #40,d0                  /* a short pause before COMM0 is read again */
 0:      dbra    d0,0b
         bra.b   nocd_loop
 1:      cmp.w   0x0120(a0),d7           /* the same twice (the SH2 may be writing it) */
@@ -173,6 +177,8 @@ nocd_loop:
         beq     nc_save
         cmpi.b  #105,d0
         beq     nc_mdp
+        cmpi.b  #106,d0
+        beq     nc_link
 nc_done:
         move.w  #0,0xA15120
         bra     nocd_loop
@@ -301,6 +307,197 @@ nc_mdp:                                 /* MD+: its registers are these bus addr
         move.b  #0,0xA15107
         move.w  #0x4D50,0xA1512C
         bra     nc_done
+
+| ---- the link cable (two players) ----
+| The cable and its signals are D32XR's "system link" (Chilly Willy's init_link / read_link / write_link in D32XR's
+| src-md/crt0.s): D0-D3 straight through, each console's TR (pin 9) to the other's TH (pin 7), ground; port 2 of both
+| consoles. The packet scheme is this game's: no interrupts (this program runs at SR 0x2700), 16 bytes each way in one
+| go, player 1's console always begins, so the two never drive the data lines at once:
+|   player 1 pulls its TR low (attention), player 2 answers with its own TR, both high again; 32 nibbles 1 -> 2, one
+|   per change of the sender's TR, each answered by a change of the receiver's; player 1 lets the data lines go;
+|   32 nibbles 2 -> 1 the same way. Every wait has an end (0.7 ms).
+| Command 106, COMM0's high byte = the part:
+|   0  COMM2 8 10 12 = this console's words 0-3   -> the other's last words 0-3 in the same registers
+|   1  words 4-7 (player 1: and an exchange begins once this command is done)   -> the other's 4-7
+|   2  COMM2 = 0 off (a pad's port again), 1 player 1, 2 player 2   -> COMM12 = 0x4C4B
+|   3  -> COMM2 = exchanges done, COMM8 = exchanges that broke off, COMM12 = 0x4C4B
+        .equ    LK_STAGE, 0             /* 0xFFB000: 8 words, as they come from the SH2 */
+        .equ    LK_TX, 16
+        .equ    LK_TMP, 32
+        .equ    LK_RX, 48
+        .equ    LK_OUT, 64
+        .equ    LK_OK, 80
+        .equ    LK_BAD, 82
+        .equ    LK_ROLE, 84
+        .equ    LK_GO, 85
+        .equ    LK_ARM, 86
+        .equ    LK_WAIT, 250            /* polls of 22 cycles: 0.7 ms */
+nc_link:
+        lea     0xFFB000,a1
+        move.w  d7,d1
+        lsr.w   #8,d1
+        beq.b   1f
+        cmpi.w  #1,d1
+        beq.b   2f
+        cmpi.w  #2,d1
+        beq     5f
+        move.w  LK_OK(a1),0x0122(a0)
+        move.w  LK_BAD(a1),0x0128(a0)
+        move.w  #0x4C4B,0x012C(a0)
+        bra     nc_done
+1:      movem.l LK_RX(a1),d0-d3         /* the other's words, held for both parts */
+        movem.l d0-d3,LK_OUT(a1)
+        lea     LK_OUT(a1),a2
+        bra.b   3f
+2:      lea     LK_OUT+8(a1),a2
+        lea     8(a1),a1
+3:      move.w  d6,(a1)+
+        move.w  0x0128(a0),(a1)+
+        move.w  0x012A(a0),(a1)+
+        move.w  0x012C(a0),(a1)+
+        move.w  (a2)+,0x0122(a0)
+        move.w  (a2)+,0x0128(a0)
+        move.w  (a2)+,0x012A(a0)
+        move.w  (a2)+,0x012C(a0)
+        btst    #8,d7                   /* part 1? */
+        beq     nc_done
+        lea     0xFFB000,a1
+        movem.l (a1),d0-d3              /* all eight are here: the packet to send */
+        movem.l d0-d3,LK_TX(a1)
+        move.b  #1,LK_GO(a1)
+        bra     nc_done
+5:      moveq   #21,d0
+        lea     0xFFB000,a2
+6:      clr.l   (a2)+
+        dbra    d0,6b
+        move.b  d6,LK_ROLE(a1)
+        beq.b   7f
+        move.b  #0x00,0xA10019          /* no serial mode */
+        nop
+        nop
+        move.b  #0x20,0xA10005          /* TR high, the only output */
+        nop
+        nop
+        move.b  #0x20,0xA1000B
+        bra.b   8f
+7:      move.b  #0x40,0xA1000B
+        nop
+        nop
+        move.b  #0x40,0xA10005
+8:      move.w  #0x4C4B,0x012C(a0)
+        bra     nc_done
+
+lk_poll:                                /* player 1: a packet is ready -> an exchange; player 2: TH low -> one */
+        lea     0xFFB000,a1
+        lea     0xA10005,a5
+        cmpi.b  #1,LK_ROLE(a1)
+        bne.b   2f
+        tst.b   LK_GO(a1)
+        beq.b   1f
+        clr.b   LK_GO(a1)
+        btst    #6,(a5)                 /* the other pulls TH low already: also set to player 1, or stuck */
+        beq     lk_bad
+        move.b  #0x00,(a5)              /* attention */
+        bsr     lk_low
+        bne     lk_bad
+        move.b  #0x20,(a5)
+        bsr     lk_high
+        bne     lk_bad
+        move.b  #0x2F,0xA1000B          /* the data lines are this console's */
+        lea     LK_TX(a1),a2
+        bsr     lk_send
+        bne     lk_bad
+        move.b  #0x20,0xA1000B          /* and let go */
+        lea     LK_TMP(a1),a2
+        bsr     lk_recv
+        bne     lk_bad
+        bra     lk_good
+1:      rts
+2:      btst    #6,(a5)
+        beq.b   3f
+        move.b  #1,LK_ARM(a1)           /* high seen: the next low is an attention */
+        rts
+3:      tst.b   LK_ARM(a1)
+        beq.b   1b
+        clr.b   LK_ARM(a1)
+        move.b  #0x00,(a5)
+        bsr     lk_high
+        bne.b   lk_bad
+        move.b  #0x20,(a5)
+        lea     LK_TMP(a1),a2
+        bsr     lk_recv
+        bne.b   lk_bad
+        moveq   #60,d0                  /* player 1 lets the lines go within 10 us: wait 80 */
+4:      dbra    d0,4b
+        move.b  #0x2F,0xA1000B
+        lea     LK_TX(a1),a2
+        bsr     lk_send
+        bne.b   lk_bad
+        move.b  #0x20,0xA1000B
+lk_good:
+        movem.l LK_TMP(a1),d0-d3
+        movem.l d0-d3,LK_RX(a1)
+        addq.w  #1,LK_OK(a1)
+        rts
+lk_bad: move.b  #0x20,0xA1000B          /* the data lines first, then TR high */
+        nop
+        nop
+        move.b  #0x20,(a5)
+        addq.w  #1,LK_BAD(a1)
+        rts
+
+lk_low: move.w  #LK_WAIT,d2             /* until TH is low; Z set: it is */
+1:      btst    #6,(a5)
+        dbeq    d2,1b
+        rts
+lk_high:                                /* until TH is high; Z set: it is */
+        move.w  #LK_WAIT,d2
+1:      btst    #6,(a5)
+        dbne    d2,1b
+        bne.b   2f
+        moveq   #1,d2                   /* never: Z clear */
+        rts
+2:      moveq   #0,d2
+        rts
+lk_send:                                /* 16 bytes at a2; Z set: all answered */
+        moveq   #15,d3
+1:      move.b  (a2)+,d0
+        move.b  d0,d1
+        lsr.b   #4,d1
+        ori.b   #0x20,d1
+        move.b  d1,(a5)                 /* the nibble, TR still high */
+        andi.b  #0x0F,d1
+        nop
+        move.b  d1,(a5)                 /* TR low: it is there */
+        bsr.b   lk_low
+        bne.b   9f
+        andi.b  #0x0F,d0
+        move.b  d0,(a5)                 /* the next, TR still low */
+        ori.b   #0x20,d0
+        nop
+        move.b  d0,(a5)                 /* TR high */
+        bsr.b   lk_high
+        bne.b   9f
+        dbra    d3,1b
+        moveq   #0,d0
+9:      rts
+lk_recv:                                /* 16 bytes to a2; Z set: all here */
+        moveq   #15,d3
+1:      bsr.b   lk_low
+        bne.b   9f
+        move.b  (a5),d0
+        move.b  #0x00,(a5)
+        lsl.b   #4,d0
+        bsr.b   lk_high
+        bne.b   9f
+        moveq   #0x0F,d1
+        and.b   (a5),d1
+        move.b  #0x20,(a5)
+        or.b    d1,d0
+        move.b  d0,(a2)+
+        dbra    d3,1b
+        moveq   #0,d0
+9:      rts
 
 nocd_probe:                             /* V38: MD+ there? d0 = 1 when it answers "RATE" (called from the launcher) */
         move.w  sr,-(sp)

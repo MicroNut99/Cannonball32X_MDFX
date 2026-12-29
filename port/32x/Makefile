@@ -61,7 +61,7 @@ LIBS = $(LIBPATH) -lm -lc -lgcc -lgcc-Os-4-200 -lnosys
 
 FILES_XX = $(wildcard $(SRC)/engine/*.cpp) $(SRC)/trackloader.cpp \
            $(SRC)/hwvideo/hwtiles.cpp $(SRC)/hwvideo/hwsprites.cpp $(SRC)/hwvideo/hwroad.cpp \
-           $(TOP)/port/cb_core.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp \
+           $(TOP)/port/cb_core.cpp $(TOP)/port/link.cpp $(TOP)/port/video_cd32x.cpp $(TOP)/port/render_cd32x.cpp main_32x.cpp heap_32x.cpp \
            $(FX_FILES) $(PWM_FILES)
 
 # crt0 first (ROM header at 0)
@@ -95,7 +95,7 @@ $(BUILD)/main_32x.o: main_32x.cpp ordbg.h $(wildcard $(TOP)/port/orfx/*.hpp $(TO
 
 # V26: the engine's hot code runs from SDRAM, not from the cart (a cart word is 8 SH2 clocks, on the bus the slave's
 # picture copy is using): these objects' .text goes into .data.fast, which crt0 copies to SDRAM with .data.
-FASTOBJS ?= oroad
+FASTOBJS ?= oroad ospritesfast
 $(BUILD)/%.o: %.cpp
 	$(SHXX) $(SHCCFLAGS) $(INCPATH) -o $@ $<
 	@case " $(FASTOBJS) " in *" $(basename $(notdir $@)) "*) $(SHPREFIX)objcopy --rename-section .text=.data.fast $@ ;; esac

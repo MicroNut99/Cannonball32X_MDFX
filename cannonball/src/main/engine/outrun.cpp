@@ -1,3 +1,4 @@
+#include "link.hpp"
 #include "cb_core.hpp"
 /***************************************************************************
     OutRun Engine Entry Point.
@@ -269,6 +270,7 @@ void Outrun::jump_table()
                 osmoke.draw_ferrari_smoke(&osprites.jump_table[OSprites::SPRITE_SMOKE1]); // Do Left Hand Smoke
                 osmoke.draw_ferrari_smoke(&osprites.jump_table[OSprites::SPRITE_SMOKE2]); // Do Right Hand Smoke
             }
+            if (tick_frame) link2p.tick_race();             // CD32X: the other player's car
             if (cb_prof_now) cb_prof[3] += cb_prof_now() - tf_;
             break;
     }
@@ -400,6 +402,7 @@ void Outrun::main_switch()
                 oinitengine.start_at_stage(start_level);    // CD32X: the stage, the route so far, the course map
                 start_level = 0;
             }
+            link2p.grid();                                  // CD32X: two players, the cars side by side
             // Timing Hack to ensure horizon is correct
             // Note that the original code disables the screen, and waits for the second CPU's interrupt instead
             oroad.tick();
@@ -441,6 +444,8 @@ void Outrun::main_switch()
         case GS_START3:
             if (--ostats.frame_counter < 0)
             {
+                if (link2p.hold_start()) { ostats.frame_counter = 0; break; }   // CD32X: both consoles go green together
+
                 if (cannonball_mode == MODE_TTRIAL)
                 {
                     ohud.clear_timetrial_text();

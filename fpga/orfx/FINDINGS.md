@@ -824,3 +824,6 @@ writes 0xA12000, which puts MD+ in its Mega-CD mode - Mega Man X's note) and the
 `merge_nocd.py`; without MD+ the Sega CD and its disc as before. Command 105 waits (~1 ms) while 0x03F7FE reads
 non-zero, as Mega Man X's `mdp_send`. ares, three ways: Sega CD + disc + `.cue` (MD+, no Sub-CPU: the same frames as
 no Sega CD), Sega CD + disc without a `.cue` (the CD's start and audio), no Sega CD + `.cue` (MD+).
+
+**V39 (29 Dec): two players over the link cable.** The owner: "Add two player support over the serial link cable. The
+D32XR project has code". docs/LINK_CABLE.md. No change to the core (kit 14). ares only when written.

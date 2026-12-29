@@ -20,6 +20,7 @@
 #include <string.h>
 #include "32x.h"
 #include "font8x8.h"
+#include "link.hpp"
 #include "cb_core.hpp"
 #include "engine/outrun.hpp"
 #include "engine/oinitengine.hpp"
@@ -1513,6 +1514,139 @@ void cb_menu_return()                       /* cb_core.cpp: the game asked for C
     if (best) cb_save_scores();
 #endif
 }
+/* V39: two players over the link cable (port/link.cpp). Command 106 of the 68000's program without a Sega CD
+   (tools/merge_nocd.py): part 0 and 1 give it this console's 8 words and bring the other's last 8; the cable itself
+   is worked by the 68000 between the commands. Only there: a disc boot's Sub-CPU listener has no such command. */
+#define CD_CMD_LINK           106
+#if CB_EDCD && CB_MUSIC
+static bool linkThere() { return gMdp == 1; }       /* (MD+ answered: the no-Sega-CD program is the one running) */
+#else
+static bool linkThere() { return false; }
+#endif
+static bool linkCmd(int part, uint16_t* w)
+{
+    MARS_SYS_COMM2 = w[0]; MARS_SYS_COMM8 = w[1]; MARS_SYS_COMM10 = w[2]; CD_COMM12_16 = w[3];
+    cdCmd((uint16_t)(CD_CMD_LINK | part << 8));
+    if (MARS_SYS_COMM0 != 0) return false;
+    w[0] = MARS_SYS_COMM2; w[1] = MARS_SYS_COMM8; w[2] = MARS_SYS_COMM10; w[3] = CD_COMM12_16;
+    return true;
+}
+bool link_xfer(const uint16_t* tx, uint16_t* rx)
+{
+    if (!linkThere()) return false;
+    memcpy(rx, tx, LINK_WORDS * 2);
+    return linkCmd(0, rx) && linkCmd(1, rx + 4);
+}
+static bool linkRole(int role)
+{
+    if (!linkThere()) return false;
+    uint16_t w[4] = { (uint16_t)role, 0, 0, 0 };
+    if (!linkCmd(2, w) || w[3] != 0x4C4B) return false;
+    link2p.set_role(role);
+    return true;
+}
+static int gLinkRole = 0;                   /* the options window's choice: 0 off, 1 player 1, 2 player 2 */
+static engine_settings_t gLinkMine;         /* this console's own options: back after a linked race */
+static bool gLinkSwapped = false;
+static void linkOwnSettings()
+{
+    if (!gLinkSwapped) return;
+    gLinkSwapped = false;
+    config.engine = gLinkMine;
+    outrun.freeze_timer = config.engine.freeze_timer;
+    outrun.select_course(config.engine.jap != 0, config.engine.prototype != 0);
+#if CB_SAVE
+    cb_save_scores();                       /* (writes only if the race's save had the other's options in it) */
+#endif
+}
+static void linkSettings(uint16_t s)        /* player 1's, for this race on both consoles */
+{
+    if (!gLinkSwapped) { gLinkMine = config.engine; gLinkSwapped = true; }
+    engine_settings_t& e = config.engine;
+    e.jap = 0;
+    e.dip_time = s & 3; e.dip_traffic = (s >> 2) & 3;
+    e.freeze_timer = (s & 0x10) != 0; outrun.freeze_timer = e.freeze_timer;
+    e.disable_traffic = (s & 0x20) != 0;
+    e.turbo = (s & 0x40) != 0; e.grippy_tyres = (s & 0x80) != 0; e.offroad = (s & 0x100) != 0; e.bumper = (s & 0x200) != 0;
+    e.prototype = (s & 0x400) != 0;
+    outrun.select_course(e.jap != 0, e.prototype != 0);
+}
+static uint16_t linkSettingsWord()
+{
+    const engine_settings_t& e = config.engine;
+    return (uint16_t)((e.dip_time & 3) | (e.dip_traffic & 3) << 2 | (e.freeze_timer ? 0x10 : 0) | (e.disable_traffic ? 0x20 : 0) |
+                      (e.turbo ? 0x40 : 0) | (e.grippy_tyres ? 0x80 : 0) | (e.offroad ? 0x100 : 0) | (e.bumper ? 0x200 : 0) |
+                      (e.prototype ? 0x400 : 0));
+}
+/* the waiting screen: until the race begins on both consoles (true) or B (false, the link off) */
+static bool linkLobby()
+{
+    static const char* const kRes[4] = { "", "LAST RACE: YOU WON", "LAST RACE: YOU LOST", "LAST RACE: A DRAW" };
+    const int last = link2p.result;
+    linkOwnSettings();
+    link2p.open_lobby();
+    uint16_t prev = (uint16_t)(menuPad() | SEGA_CTRL_START | SEGA_CTRL_A);
+    int shown = -2, wait = 0;
+    bool asked = false;
+    for (;;)
+    {
+        link2p.service();
+        uint8_t level; uint16_t set;
+        if (link2p.take_start(&level, &set)) 
+        {
+            linkSettings(set);
+            outrun.cannonball_mode = Outrun::MODE_ORIGINAL;
+            startRace(level);
+            return true;
+        }
+        const int ph = link2p.peer_phase();
+        const int state = asked ? 3 : ph < 0 ? 0 : ph == Link::PH_LOBBY || ph == Link::PH_GO ? 1 : 2;
+        const uint16_t pad = menuPad(), hit = pad & ~prev;
+        prev = pad;
+        bool redraw = state != shown || ++wait >= 60;       /* (the counts: once a second) */
+        if (link2p.role == LINK_P1)
+        {
+            if (hit & (SEGA_CTRL_LEFT | SEGA_CTRL_RIGHT)) { gTtStage = (gTtStage + (hit & SEGA_CTRL_RIGHT ? 1 : 14)) % 15; redraw = true; }
+            if ((hit & (SEGA_CTRL_A | SEGA_CTRL_START)) && state == 1) { link2p.press_go(stageLevel(gTtStage), linkSettingsWord()); asked = true; }
+        }
+        if (hit & SEGA_CTRL_B) { linkRole(0); gLinkRole = 0; return false; }
+        if (redraw)
+        {
+            shown = state; wait = 0;
+            uint16_t w[4] = { 0, 0, 0, 0 };
+            linkCmd(3, w);
+            for (int k = 0; k < 2; k++)
+            {
+                pageWait();
+                fill(0, FRAME_HEIGHT, SLOT_TEXT_BG);
+                char b[41], v[24], *q;
+                menuLine(4, 9, "TWO PLAYERS: LINK CABLE");
+                menuLine(7, 9, link2p.role == LINK_P1 ? "THIS CONSOLE: PLAYER 1" : "THIS CONSOLE: PLAYER 2");
+                menuLine(9, 5, state == 0 ? "WAITING FOR THE OTHER CONSOLE" : state == 1 ? "THE OTHER CONSOLE IS READY" :
+                               state == 2 ? "THE OTHER CONSOLE IS BUSY" : "STARTING");
+                if (link2p.role == LINK_P1)
+                {
+                    stageName(v, gTtStage); putItem(b, '>', "START", v); menuLine(12, 5, b);
+                    menuLine(14, 3, "A/START: RACE   LEFT/RIGHT: STAGE");
+                }
+                else menuLine(12, 7, "PLAYER 1 STARTS THE RACE");
+                if (last) menuLine(16, 10, kRes[last]);
+                if (state == 0)
+                {
+                    menuLine(18, 3, "THE CABLE: PORT 2 OF BOTH CONSOLES");
+                    menuLine(19, 3, link2p.role == LINK_P1 ? "THE OTHER ONE: SET TO PLAYER 2" : "THE OTHER ONE: SET TO PLAYER 1");
+                }
+                menuLine(22, 3, "B: BACK, THE LINK OFF");
+                q = putStr(b, "PACKETS"); q = putDec(q, w[0] % 100000, 6); q = putStr(q, "  BROKEN OFF"); q = putDec(q, w[1] % 100000, 6); *q = 0;
+                menuLine(25, 3, b);
+                pageFlip();
+            }
+            pageWait();
+        }
+        else { const int32_t f = gFrameIndex; while (gFrameIndex == f) {} }
+    }
+}
+
 /* V23 (the owner: "nothing happens at the check point and then the time runs out"): a guard for the checkpoint.
    The engine adds the time when the checkpoint sign has passed (OLevelObjs case 6) or the next stage's road begins
    (OInitEngine, its checkpoint_marker); on the PC and in ares both happen together. If a new stage starts and the
@@ -1567,9 +1701,10 @@ static void modeBack()                      /* after each tick: a continuous gam
 #endif
     }
 }
-static void optionsMenu()
+static bool optionsMenu()                   /* true: to the link cable's waiting screen */
 {
-    enum { RESUME, RESTART, LEVEL, TTRIAL, TTLAPS, TTTRAFFIC, CONT, CONTTRAFFIC, COURSE, MUSIC, ATTRACT, TIME, TRAFFIC,
+    gLinkRole = link2p.role;
+    enum { RESUME, RESTART, LINK, LEVEL, TTRIAL, TTLAPS, TTTRAFFIC, CONT, CONTTRAFFIC, COURSE, MUSIC, ATTRACT, TIME, TRAFFIC,
            GEAR, BUTTONS, STEER, PEDAL, SOUNDS, PREVIEW, MUSICTIME, CREDITS, RANDOM, NAMETIME, NAMEDEL, GRIP, OFFROAD, BUMPER, TURBO, COLOUR, VIEWS, OBJECTS, BUGS, TIMERFIX, ROWS, NITEM };
     enum { TOP = 4, SHOWN = 15 };           /* the list: rows 4-18 */
     static const char* const kRows[3] = { "OFF", "ON", "ON + TIMES" };
@@ -1610,6 +1745,7 @@ static void optionsMenu()
                     {
                     case RESUME:      putItem(b, c, "RESUME", 0); break;
                     case RESTART:     putItem(b, c, "RESTART FROM STAGE 1", 0); break;
+                    case LINK:        putItem(b, c, "TWO PLAYERS", !linkThere() ? "NEEDS MD+" : gLinkRole == 0 ? "OFF" : gLinkRole == 1 ? "PLAYER 1" : "PLAYER 2"); break;
                     case LEVEL:       stageName(v, gTtStage); putItem(b, c, "LEVEL", v); break;
                     case TTRIAL:      stageName(v, gTtStage); putItem(b, c, "TIME TRIAL", v); break;
                     case TTLAPS:      v[0] = (char)('0' + gTtLaps); v[1] = 0; putItem(b, c, "  LAPS", v); break;
@@ -1656,6 +1792,7 @@ static void optionsMenu()
                 switch (sel)
                 {
                 case RESTART:   hint = "A/START: A NEW RACE FROM COCONUT BEACH"; break;
+                case LINK:      hint = !linkThere() ? "THE LINK CABLE: ONLY WITHOUT THE SEGA CD" : gLinkRole ? "A/START: GO  (LINK CABLE, PORT 2)" : "LEFT/RIGHT: PLAYER 1 OR 2 (LINK CABLE)"; break;
                 case LEVEL:     hint = "A/START: RACE IT (ROUTE A = LEFT ROAD)"; break;
                 case TTRIAL:    hint = gTtBest[gTtStage] ? "A/START: GO  (THE BEST LAP IS KEPT)" : "A/START: GO  (NO BEST LAP YET)"; break;
                 case CONT:      hint = "A/START: GO  (THE BEST SCORES: 15 STAGES)"; break;
@@ -1695,6 +1832,7 @@ static void optionsMenu()
 #if CB_ORDBG
         if (gFrameIndex - mark >= 30) { mark = gFrameIndex; ordbg_frame(); }   /* (no stall while the window is open) */
 #endif
+        link2p.service();                   /* (the other console goes on seeing this one) */
         uint16_t pad = menuPad(), hit = pad & ~prev;
         prev = pad;
         if (hit & SEGA_CTRL_UP) { sel = (sel + NITEM - 1) % NITEM; redraw = true; }
@@ -1702,6 +1840,12 @@ static void optionsMenu()
         int d = (hit & SEGA_CTRL_RIGHT) ? 1 : (hit & SEGA_CTRL_LEFT) ? -1 : 0;
         const bool go = (hit & (SEGA_CTRL_A | SEGA_CTRL_START)) != 0;
         if (go && (sel == RESTART || sel == LEVEL)) { start = sel == RESTART ? 0 : stageLevel(gTtStage); break; }
+        if (sel == LINK && linkThere())
+        {
+            if (d) { gLinkRole = (gLinkRole + 3 + d) % 3; redraw = true; }
+            if (go && gLinkRole) { mode = sel; break; }
+        }
+        else
         if (go && (sel == TTRIAL || sel == CONT)) { mode = sel; break; }
         if ((sel == LEVEL || sel == TTRIAL) && d) { gTtStage = (gTtStage + 15 + d) % 15; redraw = true; d = 0; }
         if (!d && go && sel != RESUME) d = 1;   /* A on a setting: the next value */
@@ -1772,6 +1916,8 @@ static void optionsMenu()
 #if CB_SAVE
     cb_save_scores();                       /* (writes only when a setting changed) */
 #endif
+    if (gLinkRole == 0 && link2p.role) { linkRole(0); linkOwnSettings(); }
+    if (start >= 0 || (mode >= 0 && mode != LINK)) { link2p.leave_race(); linkOwnSettings(); }
     if (start >= 0 || mode >= 0)
         outrun.select_course(config.engine.jap != 0, config.engine.prototype != 0);   /* COURSE: the next race's */
     if (start >= 0)
@@ -1793,6 +1939,7 @@ static void optionsMenu()
 #if CB_ORDBG
     ordbg_post(0x4B51);                     /* 4B51: the window closed */
 #endif
+    return mode == LINK && linkRole(gLinkRole);
 }
 #endif
 
@@ -1965,6 +2112,7 @@ int main()
     bool fxTrapRow = false;                 /* the upper row: the sums' row this second (after a wrong one) */
 #endif
 #if CB_MENU
+    bool linkReq = false;                   /* a linked race is over: the waiting screen */
     bool menuReq = false;                   /* START held half a second in a race */
 #endif
 #if CB_ORDBG
@@ -2035,6 +2183,9 @@ int main()
 #if CB_FX
             fxPadSum += t0 - tPad;
 #endif
+#if CB_MENU
+            link2p.service();               /* V39: the other console's car (nothing while the link is off) */
+#endif
             cb_tick(pad);
 #if CB_MENU
             modeBack();
@@ -2061,16 +2212,18 @@ int main()
         }
 
 #if CB_MENU
-        if (menuReq)                        /* the options window: the game stops under it */
+        if (link2p.race_over()) linkReq = true;
+        if (menuReq || linkReq)                        /* the options window: the game stops under it */
         {
-            menuReq = false;
+            const bool toLobby = linkReq;
+            menuReq = linkReq = false;
 #if CB_FX
             if (g_fx) { fx_plain_screen(); fxShown = false; }   /* (the window draws plain pages) */
 #endif
 #if CB_PWM
             pwm_sound_mute(true);
 #endif
-            optionsMenu();
+            if (toLobby || optionsMenu()) linkLobby();
             lastTick = gFrameIndex;         /* the game goes on from where it stopped */
             secFrame = gFrameIndex; pictures = 0;
             padOld = SEGA_CTRL_START;

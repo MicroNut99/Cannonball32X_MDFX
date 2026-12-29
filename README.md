@@ -8,6 +8,9 @@ from the RAM cart, the Sega CD loads data and plays the music.
 > files listed in `cannonball/roms/roms.txt`). The build converts them for the 32X.
 > Music: your own WAV files of the OutRun soundtrack (CD audio tracks).
 
+**V39 (29 Dec 2026): two players over the link cable** - two consoles, each with the game, joined at controller port 2;
+[docs/LINK_CABLE.md](docs/LINK_CABLE.md). Tested between two emulated consoles, not yet on two real ones.
+
 **Status (12 Nov 2026): the game with CD music, the arcade's effects and the options window (M4, M5); on the Mega
 EverDrive PRO the cart's FPGA draws the picture ([fpga/orfx](fpga/orfx/README.md): on the console since run 10 -
 [what was found](fpga/orfx/FINDINGS.md)); from V12 the high scores and the options window's settings are kept in

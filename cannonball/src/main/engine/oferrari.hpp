@@ -43,6 +43,7 @@ public:
 
     // Palette to use (change Ferrari colours)
     uint16_t ferrari_pal;
+    static uint16_t palette_of(int colour);     // (port/link.cpp: the other player's car)
 
     const static uint16_t PAL_RED = 2;
     const static uint16_t PAL_BLUE = 256;

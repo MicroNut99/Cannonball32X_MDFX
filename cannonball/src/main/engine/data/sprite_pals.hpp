@@ -306,7 +306,14 @@ const static uint32_t PALETTE_EXPANSION[] =
 	0x00006650, 0x67626a94, 0x6ba54bb7, 0x2cb90ddd, 0x09ab089a, 0x007d0008, 0x00000666, 0x08880000, // Palette 272: Cyan Ferrari. No Brake Lamp / Tyre Pattern B	
 	0x00006650, 0x67626a94, 0x6ba54bb7, 0x2cb90ddd, 0x09ab089a, 0x007d000f, 0x00000888, 0x06660000, // Palette 273: Cyan Ferrari. Brake Lamp On / Tyre Pattern A	
 	0x00006650, 0x67626a94, 0x6ba54bb7, 0x2cb90ddd, 0x09ab089a, 0x007d000f, 0x00000666, 0x08880000, // Palette 274: Cyan Ferrari. Brake Lamp On / Tyre Pattern B
-	0x00000000, 0x0ffc0777, 0x08880999, 0x0aaa0bbb, 0x0ccc0ddd, 0x0fff2cb9, 0x4bb76ba5, 0x6a940000, // Palette 275: Cyan Ferrari. Flip (11=6, 12=5, 13=4, 14=3 from normal palette)
+	0x00000000, 0x0ffc0777, 0x08880999, 0x0aaa0bbb, 0x0ccc0ddd, 0x0fff2cb9, 0x4bb76ba5, 0x6a940000, // Palette 275: Cyan Ferrari. Flip (11=6, 12=5, 13=4, 14=3 from normal palette),
+
+    // CD32X (port/link.cpp, FAR_PAL): the other player's car far away - the open two-seater in the Ferrari's five colours
+    0x00000000, 0x08DD0008, 0x033A055C, 0x066D0AAD, 0x069B0008, 0x008C000C, 0x00000888, 0x00000000,
+    0x00000000, 0x08DD0800, 0x0A330C55, 0x0D660DAA, 0x069B0008, 0x008C000C, 0x00000888, 0x00000000,
+    0x00000000, 0x08DD0056, 0x0078019A, 0x00BC09CD, 0x069B0008, 0x008C000C, 0x00000888, 0x00000000,
+    0x00000000, 0x08DD6250, 0x048004A0, 0x65B048D0, 0x069B0008, 0x008C000C, 0x00000888, 0x00000000,
+    0x00000000, 0x08DD6650, 0x67626A94, 0x6BA52CB9, 0x069B0008, 0x008C000C, 0x00000888, 0x00000000,
 };
 
 const static int PAL_LOOKUP_LENGTH = (sizeof(PALETTE_EXPANSION) / sizeof(PALETTE_EXPANSION[0])) / 8;
