@@ -1,5 +1,5 @@
 //krikzz's mapper/lib_base/everdrive.sv (mega-ed-pub, MIT: Copyright (c) krikzz; fpga/ordbg/LICENSE-krikzz-mega-ed-pub.txt),
-//one line changed for OutRun CD32X's kit 15: the mapper's sound added to MD+'s (look for "kit 15"). His own file stays as it is.
+//changed for OutRun CD32X's kit 15 only so that the mapper's sound is added to MD+'s (look for "kit 15"). His own file stays as it is.
 
 module everdrive(
 
@@ -215,26 +215,7 @@ module everdrive(
 	assign led_g 		= mao.led_g | mcd_led_g;
 	assign cart 		= mao.cart;
 	assign dtak 		= mao.dtack ? 0 : 1'bz;
-	//OutRun CD32X kit 15: MD+'s music and the mapper's own sound (the FM effects) added, held at 16 bits; krikzz's line:
-	//assign map_dac		= mdp_act ? mdp_dac : mcd_act ? mcd_dac : mao.dac;
-	wire signed [15:0]map_snd_l	= mao.dac.snd_on ? mao.dac.snd_l : 16'sd0;
-	wire signed [15:0]map_snd_r	= mao.dac.snd_on ? mao.dac.snd_r : 16'sd0;
-	wire signed [16:0]sum_l		= $signed(mdp_dac.snd_l) + map_snd_l;
-	wire signed [16:0]sum_r		= $signed(mdp_dac.snd_r) + map_snd_r;
-	reg signed [15:0]mix_l;
-	reg signed [15:0]mix_r;
-	always @(posedge clk50)
-	begin
-		mix_l	<= sum_l[16] == sum_l[15] ? sum_l[15:0] : sum_l[16] ? 16'h8000 : 16'h7FFF;
-		mix_r	<= sum_r[16] == sum_r[15] ? sum_r[15:0] : sum_r[16] ? 16'h8000 : 16'h7FFF;
-	end
-	DacBus mix_dac;
-	assign mix_dac.snd_on		= 1;
-	assign mix_dac.clk			= mdp_dac.clk;
-	assign mix_dac.next_sample	= mdp_dac.next_sample;
-	assign mix_dac.phase		= mdp_dac.phase;
-	assign mix_dac.snd_l		= mix_l;
-	assign mix_dac.snd_r		= mix_r;
+	//OutRun CD32X kit 15: mix_dac (below, after mdp) in place of mdp_dac
 	assign map_dac		= mdp_act ? mix_dac : mcd_act ? mcd_dac : mao.dac;
 	assign dac			= map_dac.snd_on ? map_dac : blank_dac;
 	
@@ -460,6 +441,26 @@ module everdrive(
 	);
 	
 `endif
+//************************************************************************************* kit 15: the mix
+	//OutRun CD32X kit 15: MD+'s music and the mapper's own sound (the FM effects) added, held at 16 bits
+	wire signed [15:0]map_snd_l	= mao.dac.snd_on ? mao.dac.snd_l : 16'sd0;
+	wire signed [15:0]map_snd_r	= mao.dac.snd_on ? mao.dac.snd_r : 16'sd0;
+	wire signed [16:0]sum_l		= $signed(mdp_dac.snd_l) + map_snd_l;
+	wire signed [16:0]sum_r		= $signed(mdp_dac.snd_r) + map_snd_r;
+	reg signed [15:0]mix_l;
+	reg signed [15:0]mix_r;
+	always @(posedge clk50)
+	begin
+		mix_l	<= sum_l[16] == sum_l[15] ? sum_l[15:0] : sum_l[16] ? 16'h8000 : 16'h7FFF;
+		mix_r	<= sum_r[16] == sum_r[15] ? sum_r[15:0] : sum_r[16] ? 16'h8000 : 16'h7FFF;
+	end
+	DacBus mix_dac;
+	assign mix_dac.snd_on		= 1;
+	assign mix_dac.clk			= mdp_dac.clk;
+	assign mix_dac.next_sample	= mdp_dac.next_sample;
+	assign mix_dac.phase		= mdp_dac.phase;
+	assign mix_dac.snd_l		= mix_l;
+	assign mix_dac.snd_r		= mix_r;
 //************************************************************************************* mega-cd	
 	DacBus mcd_dac;
 	wire mcd_act;

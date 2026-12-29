@@ -851,7 +851,8 @@ scores and settings without the Sega CD was never tested - use the SDFX method t
   to the model's with 2,000 commands among the drawing; a sound frame is ready 199 clocks after its tick at the latest (of
   1,134). The cost to a picture with the voices nearly always playing: 19.14 ms on average, kit 14 18.62 (this stream).
 - ares (`orfx15`): the start signals are in its recorded sound, at their places, at the gain set. The checkpoint chime, the
-  beeps and the coin were not reached in a run. ares has no MD+ mix to test: the sum in `everdrive.sv` is not simulated.
+  beeps and the coin were not reached in a run. The sum with MD+ in `everdrive.sv` is not simulated; the whole
+  project was only read through by Verilator's checker (nothing wrong in our files).
 - **The scores**: MD+ and the MCU's file commands exclude each other (SDCard-DeepStorage medpro, 4b), so a file on the card
   cannot be written while MD+ plays the music. The way is DOOM32X_SDFX's PRO one: the save bank (31), which the
   EverDrive's OS keeps on the card. The launcher declares the save RAM and `merge_nocd.py`'s 74 / 75 do it; no code change
