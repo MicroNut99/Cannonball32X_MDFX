@@ -858,4 +858,7 @@ scores and settings without the Sega CD was never tested - use the SDFX method t
   EverDrive's OS keeps on the card. The launcher declares the save RAM and `merge_nocd.py`'s 74 / 75 do it; no code change
   was needed. ares, no Sega CD: a setting changed - `KEPT: ON THE SD CARD AT THE ED MENU`; started again with that save -
   `READ FROM THE SD CARD`, the setting as left.
-- **Not built with Quartus, not on the console.**
+- **Built by the owner, 29 Dec 13:20** (Quartus 25.1): 10,901 LEs (71 %), 342,976 memory bits, 14 multiplier elements, every
+  slack positive (worst setup 2.646 ns, worst hold 0.113 ns); `mega-pro.rbf` 246,237 bytes, md5
+  `0f8b69d449220284b746729d5de83b6a`. Quartus' warning about a constant at `orfx_snd.sv` line 39 (-32768) is harmless: the
+  bits are right. **Not on the console yet.**
